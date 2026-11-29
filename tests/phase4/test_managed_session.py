@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,52 @@ while True: time.sleep(1)
             self.assertFalse(other.exists())
         with self.assertRaises(SessionLeaseError):
             SessionLease(self.root)
+
+    def btrfs_lock_evidence(self):
+        info = os.fstat(self.lease.fd)
+        minor = 35 if (os.major(info.st_dev), os.minor(info.st_dev)) == (0, 34) else 34
+        fdinfo = f'mnt_id:\t425\nlock:\t1: FLOCK  ADVISORY  WRITE {os.getpid()} 00:{minor:02x}:{info.st_ino} 0 EOF\n'
+        mountinfo = f'425 100 0:{minor} /subvolume /mount rw,relatime shared:7 - btrfs /dev/synthetic rw\n'
+        return fdinfo, mountinfo
+
+    def mock_proc_lock(self, fdinfo, mountinfo):
+        paths = {f'/proc/self/fdinfo/{self.lease.fd}': fdinfo, '/proc/self/mountinfo': mountinfo}
+        return mock.patch('src.runtime.session_lease.open', create=True,
+                          side_effect=lambda path, **kwargs: io.StringIO(paths[path]))
+
+    def test_btrfs_lock_device_can_match_the_descriptor_mount(self):
+        fdinfo, mountinfo = self.btrfs_lock_evidence()
+        with self.mock_proc_lock(fdinfo, mountinfo):
+            self.lease.check()
+            self.root.rename(self.root.with_name('moved'))
+            self.root.mkdir(mode=0o700)
+            with self.assertRaisesRegex(SessionLeaseError, 'session identity unavailable'):
+                self.lease.check()
+
+    def test_btrfs_mismatched_or_malformed_lock_evidence_is_rejected(self):
+        fdinfo, mountinfo = self.btrfs_lock_evidence()
+        inode = os.fstat(self.lease.fd).st_ino
+        invalid = {
+            'mount ID missing': (fdinfo.split('\n', 1)[1], mountinfo),
+            'mount ID malformed': (fdinfo.replace('425', '425x'), mountinfo),
+            'mount ID duplicated in fdinfo': (fdinfo + 'mnt_id:\t425\n', mountinfo),
+            'another mount ID': (fdinfo, mountinfo.replace('425 ', '4250 ', 1)),
+            'mount ID ambiguous': (fdinfo, mountinfo + mountinfo.replace('btrfs', 'ext4')),
+            'non-Btrfs': (fdinfo, mountinfo.replace('btrfs', 'ext4')),
+            'wrong device': (fdinfo, mountinfo.replace('0:3', '1:3')),
+            'hexadecimal mount device': (fdinfo, mountinfo.replace('0:3', '0:0x3')),
+            'malformed mount row': (fdinfo, mountinfo.replace(' - ', ' ')),
+            'ambiguous lock records': (fdinfo + fdinfo.split('\n', 1)[1], mountinfo),
+            'wrong inode': (fdinfo.replace(f':{inode} ', f':{inode + 1} '), mountinfo),
+            'wrong PID': (fdinfo.replace(f'WRITE {os.getpid()} ', f'WRITE {os.getpid() + 1} '), mountinfo),
+            'wrong lock class': (fdinfo.replace('FLOCK', 'POSIX'), mountinfo),
+            'wrong lock mode': (fdinfo.replace('WRITE', 'READ'), mountinfo),
+            'wrong lock range': (fdinfo.replace('0 EOF', '0 99'), mountinfo),
+        }
+        for name, (descriptor, mounts) in invalid.items():
+            with self.subTest(name=name), self.mock_proc_lock(descriptor, mounts):
+                with self.assertRaisesRegex(SessionLeaseError, '^lease lock not held by this descriptor$'):
+                    self.lease.check()
 
     def test_binding_is_from_owned_pipe_and_survives_restart(self):
         p = self.spawn()

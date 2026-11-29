@@ -23,6 +23,36 @@ class SessionLeaseError(RuntimeError):
 _MARKER = '.phase4-managed-session'
 _CONTENTS = b'phase4-managed-session-v1\n'
 _CATALOG = '.phase4-journals.json'
+_LOCK = re.compile(r'lock:[ \t]+[0-9]+:[ \t]+FLOCK[ \t]+ADVISORY[ \t]+WRITE[ \t]+'
+                   r'([0-9]+)[ \t]+([0-9a-f]{1,8}):([0-9a-f]{1,8}):([0-9]+)[ \t]+0[ \t]+EOF')
+
+
+def _btrfs_mount_device(fdinfo):
+    ids = [line.partition(':')[2].strip() for line in fdinfo if line.startswith('mnt_id:')]
+    if len(ids) != 1 or re.fullmatch(r'[1-9][0-9]{0,9}', ids[0]) is None:
+        return None
+    mount_id = int(ids[0])
+    device = None
+    with open('/proc/self/mountinfo', encoding='ascii', errors='surrogateescape') as source:
+        for line in source:
+            fields = line.split(None, 1)
+            if (not fields or re.fullmatch(r'[0-9]{1,10}', fields[0]) is None
+                    or int(fields[0]) != mount_id):
+                continue
+            before, separator, after = line.partition(' - ')
+            mount, filesystem = before.split(), after.split()
+            if (device is not None or not separator or len(mount) < 6
+                    or len(filesystem) != 3 or filesystem[0] != 'btrfs'
+                    or re.fullmatch(r'[1-9][0-9]{0,9}', mount[1]) is None
+                    or not mount[3].startswith('/') or not mount[4].startswith('/')
+                    or mount[5].split(',', 1)[0] not in ('ro', 'rw')
+                    or filesystem[2].split(',', 1)[0] not in ('ro', 'rw')):
+                return None
+            numbers = re.fullmatch(r'([0-9]{1,10}):([0-9]{1,10})', mount[2])
+            if numbers is None:
+                return None
+            device = tuple(map(int, numbers.groups()))
+    return device
 
 
 def _marker(root):
@@ -171,11 +201,14 @@ class SessionLease:
                 lines = source.read(65537)
             if len(lines) > 65536:
                 raise SessionLeaseError('lease fdinfo too large')
-            lock = f'FLOCK  ADVISORY  WRITE {self.owner_pid} '
-            device = f'{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}'
-            if not any(line.startswith('lock:') and lock in line and
-                       line.split()[-3:] == [device, '0', 'EOF']
-                       for line in lines.splitlines()):
+            fdinfo = lines.splitlines()
+            devices = [(int(match[2], 16), int(match[3], 16)) for line in fdinfo
+                       if (match := _LOCK.fullmatch(line)) is not None
+                       and match[1] == str(self.owner_pid) and match[4] == str(info.st_ino)]
+            device = (os.major(info.st_dev), os.minor(info.st_dev))
+            # Btrfs may expose a subvolume device in fstat while fdinfo's
+            # lock reports the mount superblock device. Use this FD's mount ID.
+            if device not in devices and (len(devices) != 1 or devices[0] != _btrfs_mount_device(fdinfo)):
                 raise SessionLeaseError('lease lock not held by this descriptor')
             _check_directory(str(self.root), self.fd)
             if self._read_catalog() != self._catalog:
@@ -187,7 +220,7 @@ class SessionLease:
                 raise SessionLeaseError('journal outside session')
             if cursor is not None and Path(os.path.abspath(os.fspath(cursor))) != self.cursor:
                 raise SessionLeaseError('cursor outside session')
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, UnicodeError) as exc:
             if isinstance(exc, SessionLeaseError):
                 raise
             raise SessionLeaseError('session identity unavailable') from exc
