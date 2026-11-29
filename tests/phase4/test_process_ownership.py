@@ -1,5 +1,6 @@
 """Linux pidfd child proof and intentionally unverified observations."""
 from dataclasses import replace
+import errno
 import fcntl
 import json
 import os
@@ -10,10 +11,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from src.runtime.process_ownership import (OwnedChild, ProcessOwnershipError,
+from src.runtime.process_ownership import (ChildWaitAuthorityError, OwnedChild, ProcessOwnershipError,
     inspect_saved_identity, write_unverified_observation)
 
 
@@ -210,6 +212,96 @@ print(json.dumps({'binding':record['verified_binding'], 'status':inspect_saved_i
         self.assertEqual(len(records), 1)
         self.assertIs(json.loads(records[0].read_text())['verified_binding'], False)
         self.assertEqual(list(self.journal.glob('*.tmp')), [])
+
+
+class WaitidOwnershipTests(unittest.TestCase):
+    def spawn(self, *, new_session=True):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                 start_new_session=new_session)
+        def cleanup():
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+        self.addCleanup(cleanup)
+        return child
+
+    def capture(self, child):
+        with patch('src.runtime.process_ownership.os.pidfd_open', side_effect=OSError(errno.ENOSYS, '')):
+            return OwnedChild(child, exclusive_wait=True)
+
+    def test_fallback_requires_enosys_and_explicit_wait_authority(self):
+        child = self.spawn()
+        with patch('src.runtime.process_ownership.os.pidfd_open', side_effect=OSError(errno.ENOSYS, '')):
+            with self.assertRaises(ProcessOwnershipError):
+                OwnedChild(child)
+        with patch('src.runtime.process_ownership.os.pidfd_open', side_effect=PermissionError(errno.EPERM, '')):
+            with self.assertRaises(ProcessOwnershipError) as caught:
+                OwnedChild(child, exclusive_wait=True)
+            self.assertNotIsInstance(caught.exception, ChildWaitAuthorityError)
+
+    def test_unreaped_child_holds_pid_through_verified_exit(self):
+        child = self.spawn()
+        with self.capture(child) as owned:
+            self.assertTrue(owned.uses_waitid)
+            self.assertTrue(owned.is_running())
+            owned.verify_running()
+            with self.assertRaises(TimeoutError):
+                owned.wait(timeout=.01)
+            owned.signal_owned_group(signal.SIGKILL)
+            deadline = time.monotonic() + 5
+            while owned.is_running() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertFalse(owned.is_running())
+            self.assertIsNone(child.returncode)
+            self.assertEqual(owned.wait(timeout=5), -signal.SIGKILL)
+            self.assertEqual(child.returncode, -signal.SIGKILL)
+            self.assertEqual(owned._verified_exit, (owned.identity, -signal.SIGKILL))
+            with patch('src.runtime.process_ownership.os.killpg') as kill:
+                with self.assertRaises(ChildWaitAuthorityError):
+                    owned.signal_owned_group(signal.SIGTERM)
+                kill.assert_not_called()
+
+    def test_competing_popen_wait_lock_invalidates_authority(self):
+        child = self.spawn()
+        with self.capture(child) as owned:
+            with child._waitpid_lock, self.assertRaises(ChildWaitAuthorityError):
+                owned.is_running()
+            with self.assertRaises(ChildWaitAuthorityError):
+                owned.verify_running()
+            self.assertIsNone(owned._verified_exit)
+
+    def test_nondefault_sigchld_disposition_disallows_fallback(self):
+        child = self.spawn()
+        with patch('src.runtime.process_ownership.signal.getsignal', return_value=signal.SIG_IGN):
+            with self.assertRaises(ChildWaitAuthorityError):
+                self.capture(child)
+        self.assertIsNone(child.returncode)
+
+    def test_reaper_between_peek_and_reap_cannot_synthesize_exit(self):
+        child = self.spawn()
+        with self.capture(child) as owned:
+            child.kill()
+            real_waitid = os.waitid
+            def competing_reap(kind, pid, options):
+                if not options & os.WNOWAIT:
+                    os.waitpid(child.pid, 0)
+                return real_waitid(kind, pid, options)
+            with patch('src.runtime.process_ownership.os.waitid', side_effect=competing_reap):
+                with self.assertRaises(ChildWaitAuthorityError):
+                    owned.wait(timeout=5)
+            self.assertIsNone(owned._verified_exit)
+            self.assertIsNone(child.returncode)
+            with patch('src.runtime.process_ownership.os.killpg') as kill:
+                with self.assertRaises(ChildWaitAuthorityError):
+                    owned.signal_owned_group(signal.SIGTERM)
+                kill.assert_not_called()
+
+    def test_fallback_never_signals_a_group_it_does_not_own(self):
+        with self.capture(self.spawn(new_session=False)) as owned:
+            with patch('src.runtime.process_ownership.os.killpg') as kill:
+                with self.assertRaisesRegex(ChildWaitAuthorityError, 'GROUP_UNVERIFIED'):
+                    owned.signal_owned_group(signal.SIGTERM)
+                kill.assert_not_called()
 
 
 if __name__ == '__main__':

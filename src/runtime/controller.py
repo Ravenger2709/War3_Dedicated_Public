@@ -42,6 +42,7 @@ class Child:
     session_reader:object=None
     session_executable:object=None
     reader_token:object=None
+    session_wait_unavailable:bool=False
 
 
 class RuntimeBackend:
@@ -209,11 +210,12 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
 
     def _child_alive(self,child):
         owner=getattr(child,'session_owner',None)
+        if getattr(child,'session_wait_unavailable',False):return True
         if owner is None:return child.process.poll() is None
         from .process_ownership import ProcessOwnershipError
         try:return owner.is_running()
         except ProcessOwnershipError:
-            # An ambiguous pidfd observation must neither reap the child nor
+            # An ambiguous ownership observation must neither reap the child nor
             # trigger a restart. Preserve the handle and block the cycle.
             if not getattr(self,'cycle_failed',False):
                 self._cycle_block('CYCLE_CHILD_OBSERVATION_UNAVAILABLE')
@@ -307,9 +309,14 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         if session_reader:
             child.reader_token=object()
             child.session_executable=os.path.realpath(command[0])
+            from .process_ownership import ChildWaitAuthorityError, OwnedChild
             try:
-                from .process_ownership import OwnedChild
-                child.session_owner=OwnedChild(process)
+                # This is our private direct Popen. The stdout thread only
+                # reads its pipe and all native waits go through session_owner.
+                child.session_owner=OwnedChild(process,exclusive_wait=True)
+            except ChildWaitAuthorityError:
+                child.session_wait_unavailable=True
+                self._cycle_block('CYCLE_CHILD_OWNERSHIP_UNAVAILABLE')
             except Exception:
                 self._cycle_block('CYCLE_CHILD_OWNERSHIP_UNAVAILABLE')
         with self.guard:self.children[name]=child
@@ -342,32 +349,39 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         with self.guard:child=self.children.pop(name,None)
         if child is None:return
         process=child.process
+        from .process_ownership import ChildWaitAuthorityError, ProcessOwnershipError
+        owner=child.session_owner
+        def signal_group(sig):
+            if child.session_wait_unavailable:
+                raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE')
+            if owner is not None and owner.uses_waitid:
+                owner.signal_owned_group(sig)
+            else:
+                try:os.killpg(process.pid,sig)
+                except ProcessLookupError:pass
         try:
             if (name=='native' and controlled_cycle and child.session_reader is not None
                     and self.cycle_control is not None):
                 try:self.cycle_control.prepare_controlled_stop(child.session_owner)
                 except Exception:self._cycle_block('CYCLE_CONTROLLED_STOP_UNVERIFIED')
-            try:os.killpg(process.pid,signal.SIGTERM)
-            except ProcessLookupError:pass
+            signal_group(signal.SIGTERM)
             timeout=max(35,self.config['hostbot']['stop_timeout']) if name=='star' else min(8,self.config['hostbot']['stop_timeout']) if name=='relay' else self.config['hostbot']['stop_timeout']
             def wait_child(seconds):
-                if child.session_owner is not None:
-                    from .process_ownership import ProcessOwnershipError
-                    try:return child.session_owner.wait(timeout=seconds)
+                if owner is not None:
+                    try:return owner.wait(timeout=seconds)
                     except TimeoutError:raise subprocess.TimeoutExpired(process.args,seconds) from None
+                    except ChildWaitAuthorityError:raise
                     except ProcessOwnershipError:pass  # A competing reaper does not prove this exit.
                 return process.wait(timeout=seconds)
             try:wait_child(timeout)
             except subprocess.TimeoutExpired:
                 if name=='native':
-                    try:os.killpg(process.pid,signal.SIGTERM)
-                    except ProcessLookupError:pass
+                    signal_group(signal.SIGTERM)
                     try:wait_child(5)
                     except subprocess.TimeoutExpired:pass
                 if self._child_alive(child):
                     self.log('forced_stop',component=name,pid=process.pid)
-                    try:os.killpg(process.pid,signal.SIGKILL)
-                    except ProcessLookupError:pass
+                    signal_group(signal.SIGKILL)
                     wait_child(5)
             self.component_exits[name]=process.returncode
             if name=='native':self.last_exit_code=process.returncode
@@ -376,6 +390,8 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
                 try:self.cycle_control.note_native_exit(child.session_owner)
                 except Exception:self._cycle_block('CYCLE_EXIT_NOT_VERIFIED')
             self.log('component_stopped',component=name,exit_code=process.returncode)
+        except ChildWaitAuthorityError:
+            if not self.cycle_failed:self._cycle_block('CYCLE_CHILD_OWNERSHIP_UNAVAILABLE')
         finally:
             if self._child_alive(child) and (child.preload is not None or child.session_owner is not None
                                            or (name=='native' and getattr(self,'cycle_session',None) is not None)):

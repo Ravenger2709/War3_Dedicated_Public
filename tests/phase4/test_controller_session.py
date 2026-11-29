@@ -1,4 +1,5 @@
 """Offline proof that the production reader owns the startup session line."""
+import errno
 import io
 import hashlib
 import json
@@ -102,6 +103,26 @@ class ControllerSessionTests(unittest.TestCase):
         self.assertIs(s.children['native'],child)
         self.assertIsNone(child.process.poll())
         self.assertFalse(s._cycle_permits_native_spawn())
+
+    def test_failed_waitid_capture_blocks_stop_without_numeric_signal(self):
+        with (patch('src.runtime.process_ownership.os.pidfd_open', side_effect=OSError(errno.ENOSYS, '')),
+              patch('src.runtime.process_ownership.os.waitid', side_effect=ChildProcessError(errno.ECHILD, ''))):
+            s,child=self.setup_child()
+        try:
+            self.assertTrue(s.cycle_failed)
+            self.assertIsNone(child.session_owner)
+            with (patch('src.runtime.controller.os.killpg') as kill,
+                  patch.object(child.process,'poll') as poll,
+                  patch.object(child.process,'wait') as wait):
+                s._stop_component('native')
+                kill.assert_not_called()
+                poll.assert_not_called()
+                wait.assert_not_called()
+            self.assertIs(s.children['native'],child)
+        finally:
+            child.process.kill()
+            child.process.wait(timeout=5)
+            child.reader.join(timeout=2)
 
     def test_session_binding_and_sealed_map_fd_share_exact_child_lifecycle(self):
         s,child=self.setup_child(with_preload=True)
