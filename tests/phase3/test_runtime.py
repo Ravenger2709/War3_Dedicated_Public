@@ -241,6 +241,29 @@ class RuntimeTests(unittest.TestCase):
   s=self.start();old=s.children['native'].process.pid;self.control(native_stale=True)
   self.wait(lambda:s.component_attempts['native']>=1)
   self.control();self.wait(lambda:s.alive('native') and s.children['native'].process.pid!=old and s.snapshot()['ready'])
+ def test_native_pipe_heartbeat_survives_slow_controller_io(self):
+  s=self.start()
+  native=s.children['native']
+  arrived=threading.Event();resume=threading.Event();after=threading.Event()
+  metadata=s._metadata
+  def delayed():
+   if not arrived.is_set():
+    arrived.set()
+    if not resume.wait(3):raise RuntimeError('test did not release controller')
+   else:
+    after.set()
+   metadata()
+  with patch.object(s,'_metadata',side_effect=delayed):
+   try:
+    self.assertTrue(arrived.wait(2))
+    observed=s.native_observed_at
+    self.wait(lambda:time.monotonic()-observed>.65 and native.last_native_heartbeat>observed)
+   finally:
+    resume.set()
+   self.assertTrue(after.wait(4))
+  self.wait(lambda:s.snapshot()['ready'])
+  self.assertIs(s.children['native'],native)
+  self.assertEqual(s.snapshot()['component_restarts']['native'],0)
  def test_engine_observation_stops_the_runtime(self):
   s=self.start();self.control(engine=True)
   self.wait(lambda:not s.running)

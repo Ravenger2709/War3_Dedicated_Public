@@ -43,6 +43,7 @@ class Child:
     session_executable:object=None
     reader_token:object=None
     session_wait_unavailable:bool=False
+    last_native_heartbeat:float=0.0
 
 
 class RuntimeBackend:
@@ -327,6 +328,17 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
                     read_at=time.monotonic()
                     line=raw.decode('utf-8','replace') if session_reader else raw
                     if name=='native':
+                        # Keep the pipe watchdog independent of catalog/journal
+                        # I/O in the controller. These samples do not grant
+                        # freshness to the lobby or to a cycle decision.
+                        if (self.children.get(name) is child and len(line)<=4097
+                                and line.startswith('[HOSTBOT_STATE] ') and line.endswith('\n')):
+                            try:
+                                native_state(line)
+                            except ValueError:
+                                pass
+                            else:
+                                child.last_native_heartbeat=read_at
                         self.last_log_time=datetime.now(timezone.utc).isoformat();self.log('hostbot',message=sanitize(line))
                     else:
                         # Workers emit fixed diagnostics only; original vendor
@@ -822,8 +834,10 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
                 native=self.children.get('native')
                 if native and not self.native_initialized and now-native.started>self.config['hostbot']['startup_timeout']:
                     self._failure('native','native_startup_timeout');continue
-                if self.native_initialized and native and now-(self.native_observed_at or native.started)>cfg['native_state_ttl']:
-                    self._failure('native','native_heartbeat_expired');continue
+                if self.native_initialized and native:
+                    last_heartbeat=max(native.started,native.last_native_heartbeat,self.native_observed_at)
+                    if now-last_heartbeat>cfg['native_state_ttl']:
+                        self._failure('native','native_heartbeat_expired');continue
                 if self.realm_started is not None:
                     if status['iccup_authenticated']:
                         if self.realm_connected_at is None:self.realm_connected_at=now
