@@ -3998,10 +3998,10 @@ index c9678d3..a6dee66 100644
  };
  
 diff --git a/ghost/map.cpp b/ghost/map.cpp
-index 2bc089b..b915dc4 100644
+index 2bc089b..81f4dae 100644
 --- a/ghost/map.cpp
 +++ b/ghost/map.cpp
-@@ -24,13 +24,669 @@
+@@ -24,13 +24,925 @@
  #include "sha1.h"
  #include "config.h"
  #include "map.h"
@@ -4014,6 +4014,7 @@ index 2bc089b..b915dc4 100644
 +#include <sys/vfs.h>
 +#include <linux/magic.h>
 +#include <limits>
++#include <set>
 +#include <locale.h>
 +#include <wctype.h>
 +#endif
@@ -4484,11 +4485,9 @@ index 2bc089b..b915dc4 100644
 +}
 +
 +#ifndef WIN32
-+// Read a small pseudo-file without following symlinks or accepting truncation.
-+static bool NativeCgroupText( int dir, const char *name, size_t cap, string &out )
++// Read a small pseudo-file without accepting truncation.
++static bool NativeCgroupReadText( int fd, size_t cap, string &out )
 +{
-+    int fd=openat(dir,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-+    if(fd<0) return false;
 +    out.clear(); char bytes[4096]; bool ok=true;
 +    while(true)
 +    {
@@ -4499,6 +4498,14 @@ index 2bc089b..b915dc4 100644
 +        if((size_t)n>cap-out.size()) { ok=false; break; }
 +        out.append(bytes,(size_t)n);
 +    }
++    return ok;
++}
++
++static bool NativeCgroupText( int dir, const char *name, size_t cap, string &out )
++{
++    int fd=openat(dir,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
++    if(fd<0) return false;
++    bool ok=NativeCgroupReadText(fd,cap,out);
 +    close(fd); return ok;
 +}
 +
@@ -4612,6 +4619,255 @@ index 2bc089b..b915dc4 100644
 +    headroom=minimum; return true;
 +}
 +
++// The DSM layout exposes the full memory hierarchy at this fixed mount point.
++static const char NATIVE_CGROUP_V1_MOUNT[]="/sys/fs/cgroup/memory";
++static const uint64_t NATIVE_CGROUP_V1_UNLIMITED=9223372036854771712ULL;
++
++class NativeCgroupFD
++{
++    int fd;
++    NativeCgroupFD(const NativeCgroupFD &)=delete;
++    NativeCgroupFD &operator=(const NativeCgroupFD &)=delete;
++public:
++    explicit NativeCgroupFD(int value) : fd(value) {}
++    ~NativeCgroupFD() { Reset(-1); }
++    int Get() const { return fd; }
++    void Reset(int value) { if(fd>=0) close(fd); fd=value; }
++};
++
++static bool NativeCgroupHasType( int fd, unsigned long type )
++{
++    struct statfs fs;
++    return fd>=0 && !fstatfs(fd,&fs) && (unsigned long)fs.f_type==type;
++}
++
++static bool NativeCgroupHasToken( const string &list, const string &token )
++{
++    return (","+list+",").find(","+token+",")!=string::npos;
++}
++
++static bool NativeCgroupV1Path( const string &path )
++{
++    if(path.empty() || path[0]!='/') return false;
++    if(path=="/") return true;
++    for(size_t pos=1;;)
++    {
++        size_t end=path.find('/',pos);
++        string part=path.substr(pos,end==string::npos?end:end-pos);
++        if(part.empty() || part=="." || part=="..") return false;
++        for(unsigned char byte : part) if(byte<' ' || byte==127) return false;
++        if(end==string::npos) return true;
++        pos=end+1;
++    }
++}
++
++struct NativeCgroupV1Membership
++{
++    uint64_t hierarchy;
++    string controllers, path;
++    bool operator==(const NativeCgroupV1Membership &other) const
++    { return hierarchy==other.hierarchy && controllers==other.controllers && path==other.path; }
++};
++
++static bool NativeCgroupV1ParseMembership( const string &text, NativeCgroupV1Membership &memory )
++{
++    NativeCgroupV1Membership result={};
++    set<uint64_t> ids;
++    set<string> seenControllers;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos), first=text.find(':',pos);
++        if(end==string::npos || first==string::npos || first>=end) return false;
++        size_t second=text.find(':',first+1);
++        uint64_t id=0;
++        if(second==string::npos || second>=end ||
++           !NativeCgroupUInt(text.substr(pos,first-pos)+"\n",id) ||
++           id>std::numeric_limits<int>::max() || !ids.insert(id).second) return false;
++        string controllers=text.substr(first+1,second-first-1);
++        string path=text.substr(second+1,end-second-1);
++        if(!NativeCgroupV1Path(path) || (id==0)!=controllers.empty()) return false;
++        if(!controllers.empty() && controllers.back()==',') return false;
++        for(size_t start=0;start<controllers.size();)
++        {
++            size_t comma=controllers.find(',',start);
++            string controller=controllers.substr(start,comma==string::npos?comma:comma-start);
++            if(controller.empty() || !seenControllers.insert(controller).second ||
++               controller.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.=")!=string::npos)
++                return false;
++            if(controller=="memory")
++            {
++                if(path=="/") return false;
++                result={id,controllers,path};
++            }
++            if(comma==string::npos) break;
++            start=comma+1;
++        }
++        pos=end+1;
++    }
++    if(!result.hierarchy) return false;
++    memory=result; return true;
++}
++
++static bool NativeCgroupProcText( int proc, const char *name, size_t cap, string &text )
++{
++    NativeCgroupFD fd(openat(proc,name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW));
++    return NativeCgroupHasType(fd.Get(),PROC_SUPER_MAGIC) && NativeCgroupReadText(fd.Get(),cap,text);
++}
++
++// mnt_id is available on Linux 4.4. Checking the opened FD also rejects
++// overmounts and bind mounts of files or subtrees from the same cgroup device.
++static bool NativeCgroupMountID( int fdinfo, int fd, uint64_t &id )
++{
++    if(fd<0) return false;
++    ostringstream name; name << fd;
++    string text;
++    if(!NativeCgroupProcText(fdinfo,name.str().c_str(),4096,text)) return false;
++    const string prefix="mnt_id:\t";
++    bool found=false;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos);
++        if(end==string::npos) return false;
++        if(text.compare(pos,prefix.size(),prefix)==0)
++        {
++            if(found || !NativeCgroupUInt(text.substr(pos+prefix.size(),end-pos-prefix.size()+1),id) || !id)
++                return false;
++            found=true;
++        }
++        pos=end+1;
++    }
++    return found;
++}
++
++static bool NativeCgroupV1FullMount( const string &text, uint64_t mountID )
++{
++    bool found=false;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos), split=text.find(' ',pos);
++        uint64_t id=0;
++        if(end==string::npos || split==string::npos || split>=end ||
++           !NativeCgroupUInt(text.substr(pos,split-pos)+"\n",id) || !id) return false;
++        if(id==mountID)
++        {
++            istringstream row(text.substr(split+1,end-split-1));
++            string parent, device, root, point, options, field, type, source, super;
++            if(found || !(row>>parent>>device>>root>>point>>options) ||
++               root!="/" || point!=NATIVE_CGROUP_V1_MOUNT) return false;
++            while(row>>field && field!="-") {}
++            if(field!="-" || !(row>>type>>source>>super) || row>>field ||
++               type!="cgroup" || !NativeCgroupHasToken(super,"memory")) return false;
++            found=true;
++        }
++        pos=end+1;
++    }
++    return found;
++}
++
++static bool NativeCgroupV1Read( int fdinfo, uint64_t mountID, int dir, const char *name,
++    size_t cap, string &text )
++{
++    NativeCgroupFD fd(openat(dir,name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW));
++    struct stat st;
++    uint64_t id=0;
++    return fd.Get()>=0 && !fstat(fd.Get(),&st) && S_ISREG(st.st_mode) &&
++        NativeCgroupMountID(fdinfo,fd.Get(),id) && id==mountID &&
++        NativeCgroupReadText(fd.Get(),cap,text);
++}
++
++static bool NativeCgroupV1ContainsSelf( int fdinfo, uint64_t mountID, int dir )
++{
++    string text;
++    if(!NativeCgroupV1Read(fdinfo,mountID,dir,"cgroup.procs",1024*1024,text)) return false;
++    bool found=false;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos);
++        uint64_t pid=0;
++        if(end==string::npos || !NativeCgroupUInt(text.substr(pos,end-pos+1),pid) ||
++           !pid || pid>std::numeric_limits<pid_t>::max()) return false;
++        if(pid==(uint64_t)getpid()) found=true;
++        pos=end+1;
++    }
++    return found;
++}
++
++static bool NativeCgroupV1Walk( int fdinfo, uint64_t mountID, int root, const string &path,
++    uint64_t &headroom )
++{
++    headroom=0;
++    if(path=="/" || !NativeCgroupV1Path(path)) return false;
++    NativeCgroupFD dir(fcntl(root,F_DUPFD_CLOEXEC,3));
++    if(dir.Get()<0) return false;
++    uint64_t minimum=NATIVE_CGROUP_V1_UNLIMITED;
++    for(size_t pos=1;;)
++    {
++        string value, hard;
++        uint64_t limit=0, usage=0;
++        if(!NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.use_hierarchy",64,value) || value!="1\n" ||
++           !NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.limit_in_bytes",64,hard) ||
++           !NativeCgroupUInt(hard,limit) || !limit || limit>NATIVE_CGROUP_V1_UNLIMITED ||
++           !NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.usage_in_bytes",64,value) ||
++           !NativeCgroupUInt(value,usage) || usage>limit ||
++           !NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.limit_in_bytes",64,value) || value!=hard)
++            return false;
++        if(limit!=NATIVE_CGROUP_V1_UNLIMITED)
++        {
++            if(pos==1) return false; // The memory hierarchy root has no enforced limit.
++            minimum=min(minimum,limit-usage);
++        }
++        if(pos>path.size()) break;
++        size_t end=path.find('/',pos);
++        string part=path.substr(pos,end==string::npos?end:end-pos);
++        dir.Reset(openat(dir.Get(),part.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
++        uint64_t id=0;
++        if(!NativeCgroupMountID(fdinfo,dir.Get(),id) || id!=mountID) return false;
++        pos=end==string::npos?path.size()+1:end+1;
++    }
++    if(minimum==NATIVE_CGROUP_V1_UNLIMITED || !NativeCgroupV1ContainsSelf(fdinfo,mountID,dir.Get())) return false;
++    headroom=minimum; return true;
++}
++
++static int NativeCgroupV1OpenRoot( )
++{
++    const int flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW;
++    NativeCgroupFD dir(open("/",flags));
++    for(const char *part : {"sys","fs","cgroup"})
++    {
++        dir.Reset(openat(dir.Get(),part,flags));
++        if(dir.Get()<0) return -1;
++    }
++    return openat(dir.Get(),"memory",flags);
++}
++
++static bool NativeCgroupV1Headroom( uint64_t &headroom )
++{
++    NativeCgroupFD proc(open("/proc/self",O_RDONLY|O_DIRECTORY|O_CLOEXEC));
++    if(!NativeCgroupHasType(proc.Get(),PROC_SUPER_MAGIC)) return false;
++    NativeCgroupFD fdinfo(openat(proc.Get(),"fdinfo",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
++    if(!NativeCgroupHasType(fdinfo.Get(),PROC_SUPER_MAGIC)) return false;
++    const size_t membershipCap=16384, mountCap=1024*1024;
++    string text;
++    NativeCgroupV1Membership before={},after={};
++    if(!NativeCgroupProcText(proc.Get(),"cgroup",membershipCap,text) ||
++       !NativeCgroupV1ParseMembership(text,before)) return false;
++    NativeCgroupFD root(NativeCgroupV1OpenRoot());
++    uint64_t mountID=0, afterID=0, available=0;
++    struct stat st;
++    // A namespaced subtree can be shown as "/" in mountinfo. Only the
++    // kernfs hierarchy root has inode 1.
++    if(!NativeCgroupHasType(root.Get(),CGROUP_SUPER_MAGIC) || fstat(root.Get(),&st) || st.st_ino!=1 ||
++       !NativeCgroupMountID(fdinfo.Get(),root.Get(),mountID) ||
++       !NativeCgroupProcText(proc.Get(),"mountinfo",mountCap,text) || !NativeCgroupV1FullMount(text,mountID) ||
++       !NativeCgroupV1Walk(fdinfo.Get(),mountID,root.Get(),before.path,available)) return false;
++    NativeCgroupFD afterRoot(NativeCgroupV1OpenRoot());
++    if(!NativeCgroupMountID(fdinfo.Get(),afterRoot.Get(),afterID) || afterID!=mountID ||
++       !NativeCgroupProcText(proc.Get(),"mountinfo",mountCap,text) || !NativeCgroupV1FullMount(text,mountID) ||
++       !NativeCgroupProcText(proc.Get(),"cgroup",membershipCap,text) ||
++       !NativeCgroupV1ParseMembership(text,after) || !(before==after)) return false;
++    headroom=available; return true;
++}
++
 +#ifdef NATIVE_CGROUP_TEST
 +// Test-only seam: synthetic files do not establish real cgroup membership.
 +bool NativeTestCgroupWalk( const string &root, const string &membership, uint64_t &headroom )
@@ -4631,7 +4887,7 @@ index 2bc089b..b915dc4 100644
 +    headroom=0;
 +#ifndef WIN32
 +    string membership;
-+    if(!NativeCgroupMembership(membership)) return false;
++    if(!NativeCgroupMembership(membership)) return NativeCgroupV1Headroom(headroom);
 +    int dir=open("/sys/fs/cgroup",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
 +    if(dir<0) return false;
 +    struct stat st; struct statfs fs;
@@ -4672,7 +4928,7 @@ index 2bc089b..b915dc4 100644
  //
  // CMap
  //
-@@ -57,6 +713,18 @@ CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile ) : m_GHost( nGHost
+@@ -57,6 +969,18 @@ CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile ) : m_GHost( nGHost
  	Load( CFG, nCFGFile );
  }
  
@@ -4691,7 +4947,7 @@ index 2bc089b..b915dc4 100644
  CMap :: ~CMap( )
  {
  
-@@ -228,6 +896,12 @@ unsigned char CMap :: GetMapLayoutStyle( )
+@@ -228,6 +1152,12 @@ unsigned char CMap :: GetMapLayoutStyle( )
  }
  
  void CMap :: Load( CConfig *CFG, string nCFGFile )
@@ -4704,7 +4960,7 @@ index 2bc089b..b915dc4 100644
  {
  	m_Valid = true;
  	m_CFGFile = nCFGFile;
-@@ -237,16 +911,40 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -237,16 +1167,40 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  	m_MapLocalPath = CFG->GetString( "map_localpath", string( ) );
  	m_MapData.clear( );
  
@@ -4749,7 +5005,7 @@ index 2bc089b..b915dc4 100644
  	{
  		CONSOLE_Print( "[MAP] loading MPQ file [" + MapMPQFileName + "]" );
  		MapMPQReady = true;
-@@ -254,6 +952,15 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -254,6 +1208,15 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  	else
  		CONSOLE_Print( "[MAP] warning - unable to load MPQ file [" + MapMPQFileName + "]" );
  
@@ -4765,7 +5021,7 @@ index 2bc089b..b915dc4 100644
  	// try to calculate map_size, map_info, map_crc, map_sha1
  
  	BYTEARRAY MapSize;
-@@ -278,13 +985,17 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -278,13 +1241,17 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  		// calculate map_crc (this is not the CRC) and map_sha1
  		// a big thank you to Strilanc for figuring the map_crc algorithm out
  
@@ -4785,7 +5041,7 @@ index 2bc089b..b915dc4 100644
  
  			if( BlizzardJ.empty( ) )
  				CONSOLE_Print( "[MAP] unable to calculate map_crc/sha1 - unable to read file [" + m_GHost->m_MapCFGPath + "blizzard.j]" );
-@@ -306,14 +1017,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -306,14 +1273,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  					if( SFileOpenFileEx( MapMPQ, "Scripts\\common.j", 0, &SubFile ) )
  					{
@@ -4809,7 +5065,7 @@ index 2bc089b..b915dc4 100644
  							{
  								CONSOLE_Print( "[MAP] overriding default common.j with map copy while calculating map_crc/sha1" );
  								OverrodeCommonJ = true;
-@@ -342,14 +1060,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -342,14 +1316,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  					if( SFileOpenFileEx( MapMPQ, "Scripts\\blizzard.j", 0, &SubFile ) )
  					{
@@ -4833,7 +5089,7 @@ index 2bc089b..b915dc4 100644
  							{
  								CONSOLE_Print( "[MAP] overriding default blizzard.j with map copy while calculating map_crc/sha1" );
  								OverrodeBlizzardJ = true;
-@@ -400,14 +1125,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -400,14 +1381,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  						if( SFileOpenFileEx( MapMPQ, (*i).c_str( ), 0, &SubFile ) )
  						{
@@ -4857,7 +5113,7 @@ index 2bc089b..b915dc4 100644
  								{
  									if( *i == "war3map.j" || *i == "scripts\\war3map.j" )
  										FoundScript = true;
-@@ -467,14 +1199,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -467,14 +1455,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  			if( SFileOpenFileEx( MapMPQ, "war3map.w3i", 0, &SubFile ) )
  			{
@@ -4881,7 +5137,7 @@ index 2bc089b..b915dc4 100644
  					{
  						istringstream ISS( string( SubFileData, BytesRead ) );
  
-@@ -696,6 +1435,10 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -696,6 +1691,10 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  	if( MapMPQReady )
  		SFileCloseArchive( MapMPQ );
@@ -4893,7 +5149,7 @@ index 2bc089b..b915dc4 100644
  	m_MapPath = CFG->GetString( "map_path", string( ) );
  
 diff --git a/ghost/map.h b/ghost/map.h
-index 48acc3f..28a7c2a 100644
+index 48acc3f..60052ac 100644
 --- a/ghost/map.h
 +++ b/ghost/map.h
 @@ -85,6 +85,29 @@
@@ -4914,7 +5170,7 @@ index 48acc3f..28a7c2a 100644
 +#ifdef NATIVE_CGROUP_TEST
 +bool NativeTestCgroupWalk( const string &root, const string &membership, uint64_t &headroom );
 +#endif
-+// Minimum available headroom across all visible cgroup v2 ancestors.
++// Minimum headroom across the verified memory hierarchy, v2 or DSM cgroup v1.
 +bool NativePreloadCgroupHeadroom( uint64_t &headroom );
 +// Fail closed unless cgroup v2 exposes a finite limit at the namespace root.
 +bool NativePreloadCgroupSnapshot( uint64_t &current, uint64_t &limit );
