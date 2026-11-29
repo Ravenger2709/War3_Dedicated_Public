@@ -37,7 +37,7 @@ try:
    if not controls.get('star_stale'):
     terminal=controls.get('terminal_engine',False)
     stamp=max(started,now-1) if controls.get('terminal_engine_stale') else now
-    atomic_json(a.root/'star-status.json',{'version':1,'worker_pid':os.getpid(),'generation':a.generation,'phase':'ERROR' if terminal else 'RUNNING','launcher_pid':os.getpid(),'launcher_alive':not terminal,'game_engine_observed':terminal or controls.get('engine',False),'observed_monotonic_seconds':stamp})
+    atomic_json(a.root/'bridge/star-status.json',{'version':1,'worker_pid':os.getpid(),'generation':a.generation,'phase':'ERROR' if terminal else 'RUNNING','launcher_pid':os.getpid(),'launcher_alive':not terminal,'game_engine_observed':terminal or controls.get('engine',False),'observed_monotonic_seconds':stamp})
     if terminal:raise SystemExit(70)
   elif a.role=='relay':
    if not controls.get('relay_stale'):

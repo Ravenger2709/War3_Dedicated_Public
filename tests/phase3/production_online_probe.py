@@ -15,7 +15,7 @@ from src.runtime.files import atomic_json
 from src.runtime.processes import snapshot
 
 DIAGNOSTIC_BYTES=65536
-METADATA={'relay':'/data/state/bridge/relay-status.json','star':'/data/state/star-status.json'}
+METADATA={'relay':'/data/state/bridge/relay-status.json','star':'/data/state/bridge/star-status.json'}
 STATES={'STOPPED','STARTING','CONNECTING','AUTHENTICATING','CONNECTED','PUBLISHING','READY',
         'LOBBY','COUNTDOWN','IN_GAME','RECONNECTING','ERROR','STOPPING'}
 
@@ -203,7 +203,7 @@ def main():
                       last_refresh_ack_context=final_relay.get('last_refresh_ack_context'))
         child.stdin.write('stop\n');child.stdin.flush()
         wait(lambda:status()['state']=='STOPPED',115,'ORDERLY_STOP_TIMEOUT')
-        stopped=status();star=read('/data/state/star-status.json');relay=read('/data/state/bridge/relay-status.json')
+        stopped=status();star=read('/data/state/bridge/star-status.json');relay=read('/data/state/bridge/relay-status.json')
         intent=read('/data/state/bridge/native-intent.json')
         if stopped['ready'] or stopped['iccup_authenticated'] or any(x['alive'] for x in stopped['components'].values()):raise RuntimeError('STOP_LEFT_COMPONENT_ALIVE')
         if any(x['last_exit']!=0 for x in stopped['components'].values()):raise RuntimeError('NONZERO_COMPONENT_EXIT')

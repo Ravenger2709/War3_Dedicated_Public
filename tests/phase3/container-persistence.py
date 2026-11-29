@@ -84,7 +84,7 @@ def observe(phase):
         old = record.get('xvfb')
         result['recorded_xvfb'] = old
         result['current_recorded_pid'] = process_identity(old['pid']) if old else None
-    worker = Path('/data/state/star-status.json')
+    worker = Path('/data/state/bridge/star-status.json')
     if worker.exists():
         data = json.loads(worker.read_text())
         result['star'] = {k: data.get(k) for k in (
@@ -308,7 +308,7 @@ def host(args):
         receipt['old_namespace_processes_checked'] = len(identities)
         receipt['top_rejected_when_stopped'] = docker('top', name, check=False).returncode != 0
         terminal = json.loads((root / 'state/supervisor/status.json').read_text())
-        worker = json.loads((root / 'state/star-status.json').read_text())
+        worker = json.loads((root / 'state/bridge/star-status.json').read_text())
         receipt['supervisor'] = {k: terminal.get(k) for k in (
             'state', 'components', 'permanent_errors', 'game_engine_observed',
             'ready', 'iccup_authenticated')}

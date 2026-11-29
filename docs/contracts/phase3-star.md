@@ -9,10 +9,13 @@ performs no authentication retry and generates no authentication/Guard traffic.
 ## Entry point and configuration
 
 ```sh
-python3 -m src.runtime.star --config /data/state/star-worker.json
+python3 -m src.runtime.star --config /data/state/bridge/star-worker.json
 ```
 
-The controller atomically creates this exact JSON schema, version 1:
+The controller keeps the generation-specific worker config and heartbeat in the
+bridge directory. On storage with slow synchronous writes this directory can
+use a private tmpfs while the rotation state and supervisor journal remain
+persistent. The controller atomically creates this exact JSON schema, version 1:
 
 ```json
 {
@@ -23,7 +26,7 @@ The controller atomically creates this exact JSON schema, version 1:
   "game_metadata": "/vendor/game",
   "prefix": "/data/prefix",
   "session": "/data/session",
-  "status": "/data/state/star-status.json",
+  "status": "/data/state/bridge/star-status.json",
   "manifest": "/opt/war3/config/star-vendor-files.json",
   "quit_helper": "/opt/war3/bin/quit-launcher.exe",
   "relay_port": 16112,

@@ -149,8 +149,8 @@ class RuntimeBackend:
                     '--publication-interval',str(cfg['publication_interval'])]
         if name=='star':
             worker={k:cfg[k] for k in ('vendor','profile','redist','game_metadata','prefix','session','manifest','quit_helper','relay_port')}
-            worker.update(version=1,status=str(Path(self.config['runtime_dir']).parent/'star-status.json'),startup_timeout=math.ceil(cfg['auth_timeout']),generation=generation)
-            target=Path(self.config['runtime_dir']).parent/'star-worker.json';atomic_json(target,worker)
+            worker.update(version=1,status=str(bridge/'star-status.json'),startup_timeout=math.ceil(cfg['auth_timeout']),generation=generation)
+            target=bridge/'star-worker.json';atomic_json(target,worker)
             return [sys.executable,'-m','src.runtime.star','--config',str(target)]
         raise ValueError('COMPONENT_REJECTED')
 
@@ -507,7 +507,7 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
             except (OSError,ValueError):pass
         if star_child is not None:
             try:
-                obj=private_json(Path(self.config['runtime_dir']).parent/'star-status.json')
+                obj=private_json(bridge/'star-status.json')
                 now=time.monotonic()
                 # A terminal safety report must outlive the readiness TTL:
                 # shutdown can take longer than three seconds. It still has

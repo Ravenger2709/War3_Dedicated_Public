@@ -36,6 +36,7 @@ class MetadataReadClockTests(unittest.TestCase):
    def read_after_concurrent_write(path):
     # The worker atomically replaces its file AFTER the controller starts this
     # iteration, but BEFORE the actual read. Timestamp it on that same clock.
+    self.assertEqual(path.parent,bridge)
     clock[0]+=.05
     if path.name=='relay-status.json':
      value={'relay_pid':124,'relay_started_monotonic_seconds':99.5,'observed_monotonic_seconds':clock[0]+stamp_offset}
