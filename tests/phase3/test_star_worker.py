@@ -328,6 +328,21 @@ class WorkerTests(Fixture):
         self.assertLess(self.clock(), 20)
         self.assertTrue(all(child.waited for child in self.runner.children))
 
+    def test_extended_startup_budget_allows_slow_wine_boot(self):
+        self.worker.config = replace(self.config, startup_timeout=420)
+        spawn = self.runner.spawn
+
+        def spawn_slow_wine_boot(argv, **kwargs):
+            child = spawn(argv, **kwargs)
+            if argv[0] == 'wineboot':
+                child.ready = self.clock() + 100
+            return child
+
+        self.runner.spawn = spawn_slow_wine_boot
+        code, status = self.run_worker()
+        self.assertEqual((code, status['phase'], status['reason']), (0, 'STOPPED', 'SIGNAL_STOP'))
+        self.assertGreater(self.clock(), 110)
+
     def test_unobserved_launcher_does_not_become_running(self):
         self.worker.config = replace(self.config, startup_timeout=15)
         self.worker.observer = lambda: dict(self.runner.observe(), processes=[])

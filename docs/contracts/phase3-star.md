@@ -39,7 +39,9 @@ Every key is required. Unknown or duplicate keys are rejected; booleans are
 not accepted as integers. Paths must be absolute, must not contain `..`, and
 must have no symlink components. Paths are configurable for container CI,
 without test/authentication switches. `generation` is a positive integer;
-`startup_timeout` is 1–3600 seconds and `relay_port` is 1–65535.
+`startup_timeout` is 1–3600 seconds and `relay_port` is 1–65535. Startup budgets
+above 180 seconds also extend the Wine provisioning command timeouts. The
+overall startup deadline still bounds all provisioning steps.
 
 The config must be a single-link regular file owned by the runtime UID with
 mode 0600. The existing state directory must be owned, mode 0700. Prefix and

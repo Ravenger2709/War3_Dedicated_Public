@@ -374,9 +374,20 @@ class StarWorker:
         except Exception:
             raise StarError('PROFILE_REJECTED') from None
 
+    def bootstrap_command(self, argv, timeout, timeout_reason):
+        # Keep the normal command budgets. Operators who provision Wine on
+        # slower storage can extend them through the existing startup budget.
+        # self.check() still enforces one absolute deadline for the whole boot.
+        extra = max(0, self.config.startup_timeout - 180)
+        try:
+            return self.command(argv, timeout + extra)
+        except subprocess.TimeoutExpired:
+            raise StarError(timeout_reason) from None
+
     def setup_prefix(self):
         existing = checked_path(self.config.prefix / 'system.reg').exists()
-        if self.command(['wineboot', '--restart' if existing else '--init'], 75).returncode:
+        if self.bootstrap_command(['wineboot', '--restart' if existing else '--init'], 75,
+                                  'PREFIX_BOOT_TIMEOUT').returncode:
             raise StarError('PREFIX_BOOT_FAILED')
         registry = [
             (r'HKCU\Software\Wine\WineDbg', 'ShowCrashDialog', 'REG_DWORD', '0'),
@@ -385,7 +396,8 @@ class StarWorker:
             (r'HKCU\Software\Microsoft\Windows\Windows Error Reporting', 'Disabled', 'REG_DWORD', '1'),
             (r'HKCU\Software\Microsoft\Windows\Windows Error Reporting', 'DontShowUI', 'REG_DWORD', '1')]
         for key, name, kind, value in registry:
-            if self.command(['wine', 'reg', 'add', key, '/v', name, '/t', kind, '/d', value, '/f'], 15).returncode:
+            if self.bootstrap_command(['wine', 'reg', 'add', key, '/v', name, '/t', kind, '/d', value, '/f'],
+                                      15, 'DEBUGGER_SUPPRESSION_TIMEOUT').returncode:
                 raise StarError('DEBUGGER_SUPPRESSION_FAILED')
         marker = checked_path(self.config.prefix / '.star-vc2015.json')
         if marker.exists():
@@ -401,7 +413,8 @@ class StarWorker:
                 return
             except Exception:
                 raise StarError('VC_MARKER_REJECTED') from None
-        result = self.command(['wine', str(self.config.redist), '/install', '/quiet', '/norestart'], 120)
+        result = self.bootstrap_command(['wine', str(self.config.redist), '/install', '/quiet', '/norestart'],
+                                        120, 'VC_INSTALL_TIMEOUT')
         if result.returncode not in (0, 3010):
             raise StarError('VC_INSTALL_FAILED')
         dlls = {name: self.digest(self.config.prefix / 'drive_c/windows/system32' / name)[0] for name in VC_NAMES}
