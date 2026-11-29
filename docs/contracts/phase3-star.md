@@ -52,7 +52,7 @@ Mount vendor/profile/redist/game metadata read-only. Both metadata files
 `war3.exe` and `game.dll` must be regular files on read-only mounts, enforced
 with `statvfs`; neither is copied or executed. The pinned manifest contains
 exactly 31 public filenames, lengths and SHA-256 values. Launcher is pinned to
-`9ce99d541aaef4cb1b2a60a0837580678f81ed0494795efc720fe84c99a6253e`.
+`739363134a88cafc377c9b0ac22d6559a893b88c0ec33cfc9889778463d2fc5a`.
 Every allowlisted input is hash-checked before copying; copied bytes are checked
 again before Wine starts. Unknown files, links, game PEs, profiles or logs in
 vendor input are rejected. Optional public `input-manifest.json` must exactly

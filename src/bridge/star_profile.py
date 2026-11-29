@@ -15,7 +15,7 @@ import stat
 
 from .secrets import load_credentials
 
-LAUNCHER_SHA256 = '9ce99d541aaef4cb1b2a60a0837580678f81ed0494795efc720fe84c99a6253e'
+LAUNCHER_SHA256 = '739363134a88cafc377c9b0ac22d6559a893b88c0ec33cfc9889778463d2fc5a'
 PERM = {1:1,7:6,19:10,10:0,30:13,3:14,14:2,12:7,32:11,9:12,5:17,
         24:15,2:3,20:8,11:9,6:19,8:18,0:16,13:4,28:5}
 

@@ -19,9 +19,9 @@ import time
 from .processes import (OwnedLock, PrivateLogBudget, _stop_locked_prefix, atomic_json,
                         checked_path, private_directory, process_identity,
                         read_file, snapshot, stop_group, guard_parent)
+from src.bridge.star_profile import LAUNCHER_SHA256
 from src.bridge.star_relay import profile_username, require_loopback_profile
 
-LAUNCHER_SHA256 = '9ce99d541aaef4cb1b2a60a0837580678f81ed0494795efc720fe84c99a6253e'
 REDIST_SHA256 = 'fdd1e1f0dcae2d0aa0720895eff33b927d13076e64464bb7c7e5843b7667cd14'
 VENDOR_NAMES = frozenset((
     'Launcher.exe', 'QtWebEngineProcess.exe', 'iccwc3.icc', 'libeay32.dll',

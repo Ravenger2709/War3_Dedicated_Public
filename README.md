@@ -9,7 +9,7 @@ An open-source, headless Warcraft III 1.26a lobby hostbot for iCCup. It combines
 
 ## Official Star download and minimal game files
 
-**Official iCCup BETA Star Launcher:** [download page](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html) ([iCCup file directory](https://iccup.com/files.html)). Use **BETA Star**, not the older classic iCCup Launcher. The verified runtime requires **Star 4.3.75.75** and checks the exact 31 vendor files listed in [config/star-vendor-files.json](config/star-vendor-files.json). The public download may offer a newer version: do not bypass version/SHA checks; a newer Star must be tested and approved before use.
+**Official iCCup BETA Star Launcher:** [download page](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html) ([iCCup file directory](https://iccup.com/files.html)). Use **BETA Star**, not the older classic iCCup Launcher. The verified runtime requires **Star 4.3.77.77** and checks the exact 31 vendor files listed in [config/star-vendor-files.json](config/star-vendor-files.json). The public download may offer a newer version: do not bypass version/SHA checks; a newer Star must be tested and approved before use.
 
 **You do not have to install a full Warcraft III game on the AMP server.** The runtime Docker image already contains native GHost++, Wine, Xvfb and the bot. It intentionally does **not** ship the third-party Star files or Warcraft assets. Provide these sources **once during setup**:
 
@@ -81,7 +81,7 @@ The project's original integration code is provided under the [Apache License 2.
 
 ## По-русски
 
-**Где скачать Star:** [официальная страница iCCup БЕТА Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html). Нужен именно Star, а не классический iCCup Launcher. Проверенная версия — **4.3.75.75**; более новую версию необходимо отдельно проверить на совместимость.
+**Где скачать Star:** [официальная страница iCCup БЕТА Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html). Нужен именно Star, а не классический iCCup Launcher. Проверенная версия — **4.3.77.77**; более новую версию необходимо отдельно проверить на совместимость.
 
 **Полный Warcraft III на AMP устанавливать не нужно.** Для первоначального setup требуются файлы `war3.exe`, `game.dll`, `War3Patch.mpq` из вашей Warcraft III 1.26a, выбранная карта `.w3x`/`.w3m`, каталог распакованного Star и VC2015 x86. Настройка копирует только нужные файлы в закрытые данные инстанса. Docker уже содержит GHost++, Wine и Xvfb, а игровой движок не запускается. [Подробная инструкция для AMP](docs/operator-quickstart.md#required-third-party-files-one-time-setup).
 

@@ -13,7 +13,7 @@ the runtime and original Star authentication.
 
 ## Required third-party files (one-time setup)
 
-**Official Star download:** [iCCup BETA Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html) ([official files page](https://iccup.com/files.html)). It is **not** the classic iCCup Launcher. Download/install or extract it in a private source location and, if necessary, use the official updater to reach the **verified Star 4.3.75.75** build. The runtime pins the exact set and SHA-256 hashes of 31 files in `config/star-vendor-files.json`; a newer official release is **not automatically compatible**. Do not disable these checks or use third-party repacks.
+**Official Star download:** [iCCup BETA Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html) ([official files page](https://iccup.com/files.html)). It is **not** the classic iCCup Launcher. Download/install or extract it in a private source location and, if necessary, use the official updater to reach the **verified Star 4.3.77.77** build. The runtime pins the exact set and SHA-256 hashes of 31 files in `config/star-vendor-files.json`; a newer official release is **not automatically compatible**. Do not disable these checks or use third-party repacks.
 
 **There is no requirement to install Warcraft III on Ubuntu/AMP or start the game engine.** The Docker runtime already supplies GHost++, Wine, Xvfb and all open-source bot components. For the **single setup operation**, the operator needs only local, legally obtained source files:
 

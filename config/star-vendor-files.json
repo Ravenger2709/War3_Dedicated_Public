@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "Launcher.exe",
-      "bytes": 21284456,
-      "sha256": "9ce99d541aaef4cb1b2a60a0837580678f81ed0494795efc720fe84c99a6253e"
+      "bytes": 21325416,
+      "sha256": "739363134a88cafc377c9b0ac22d6559a893b88c0ec33cfc9889778463d2fc5a"
     },
     {
       "path": "Qt5Core.dll",
@@ -98,8 +98,8 @@
     },
     {
       "path": "iccwc3.icc",
-      "bytes": 7331040,
-      "sha256": "d1cceb749c852edb186d6827b60b6a094a89b2861051593c141fd7af6497ddf3"
+      "bytes": 7546592,
+      "sha256": "ce460deebabe5cf3983d6dc6497a92ddcde20e57c15a468bf3abdb274013dbd5"
     },
     {
       "path": "imageformats/qgif.dll",
