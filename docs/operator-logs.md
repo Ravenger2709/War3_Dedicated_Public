@@ -144,10 +144,6 @@ roster cleanup, readiness text, unchanged typed status and refresh requests.
 An offline production supervisor runs a synthetic Python subprocess to verify
 the reader, journal and shutdown path; no native binary or engine runs.
 
-Checks use pinned rc6 image
-`sha256:d38c7bb7b36bb317f1306bd68c73339141d103e677440fb99074e685cf4aeeaa`,
-UID 1000, no network, read-only root and source mount, dropped capabilities and
-temporary storage. The new runtime module and controller change alter the
-production source digest. A changed runtime requires a fresh image and release
-acceptance. Verify an accepted peer join and leave through the installed AMP
-player list and Analytics when upgrading the template.
+Run source checks with network disabled and a non-root test user. When
+upgrading AMP, verify an accepted peer join and leave through the installed
+player list and Analytics. Use a matching accepted runtime image and template.

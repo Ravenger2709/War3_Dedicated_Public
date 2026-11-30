@@ -1,4 +1,4 @@
-# Phase 3 relay contract
+# Star relay protocol
 
 The original Star process owns authentication, account proofs, Guard,
 ENTERCHAT, and JOINCHANNEL. The relay forwards these frames unchanged. It never

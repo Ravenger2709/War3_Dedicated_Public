@@ -1,11 +1,7 @@
-# Run without AMP
+# Install with standalone Docker
 
-Use `scripts/war3.py` to set up and operate one War3 runtime with Docker and
-Python 3. No AMP installation, licence, API, control image, host Wine, Compose
-or AI assistant is needed. The existing runtime, release gate and offline
-account helper provide the same validation as the managed deployment.
-
-> The release image and identity mentioned below are being prepared and are not yet published.
+Use `scripts/war3.py` to set up and run one War3 instance with Docker and
+Python. The CLI prepares the private data directory and manages the container.
 
 ## Requirements
 
@@ -15,19 +11,21 @@ UID/GID for every command. The CLI does not install dependencies or change Docke
 permissions. Only one instance can use the fixed container name and TCP 6113 on
 this host; an existing AMP or unrelated container is never adopted or stopped.
 
-Download the matching source archive, Docker image, release identity and
-`SHA256SUMS` from the same [GitHub Release](https://github.com/Ravenger2709/War3_Dedicated_Public/releases). Verify the downloads, then import the image:
+For the stable image, download the source archive, runtime archive, release
+identity and `SHA256SUMS` from [v0.4.1](https://github.com/Ravenger2709/War3_Dedicated_Public/releases/tag/v0.4.1).
+Unpack that source archive and use its own guide. Verify the downloads, then
+import the image:
 
 ```bash
-sha256sum --check SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
 docker load --input war3-runtime-linux-amd64.tar.gz
 export RUNTIME_PULL_REF=war3-dedicated:v0.4.1
 ```
 
-Use the tagged source checkout accompanying the release, and the accompanying
-`release-identity.json` from a trusted release. Setup checks the local image's
-complete configuration, layer identity and source digest against that identity.
-The release archive does not contain Star, Warcraft III, maps or credentials.
+For this checkout, supply an accepted image and `release-identity.json` that
+match its source. Setup checks the image configuration, layers and source
+digest against the identity. Supply your own Star, Warcraft III files, map and
+account during setup. [Build and validation](build-from-source.md).
 
 The CLI does not change repository/registry visibility. It never pulls or builds
 an image, invents approval, deploys remotely, or discovers credentials.
@@ -151,15 +149,14 @@ Removed, disabled and unknown choices are rejected before runtime launch; the
 validated selection is used for the configuration merge without rereading a
 different selection midway through startup.
 
-For later map/gameplay changes, edit
-`~/.war3-dedicated/instance/data/config/presets.json`, put each additional licensed map
-under `data/maps/`. On `start` or `restart`, the same discovery as AMP adds a
-basic preset for each new supported map and preserves entries whose map files are
-absent, after checking a stable maps directory. The built-in `manual` entry and
-AI records are retained. If the selected preset's map is missing, start stops
-with an error; the preset and selection remain unchanged.
-Select available presets, then start again. Set `map_cycle` to an ordered JSON
-array such as `["selected-map", "other-map", "selected-map"]` and set
+Add maps under `data/maps/` and edit their settings in `data/config/presets.json`.
+On `start` or `restart`, discovery adds presets for new supported maps and
+retains settings for existing presets. If the rotation references a missing
+map, restore the map or remove that preset ID from the rotation before
+starting. [Map presets](map-presets.md#adding-and-deleting-maps).
+
+Set `map_cycle` to an ordered JSON array such as
+`["selected-map", "other-map", "selected-map"]` and set
 `max_concurrent_matches` to 1–5 (default 3). The cycle contains 1–32 enabled
 existing IDs; duplicates intentionally repeat a map. Preserve private ownership
 and permissions. An explicit cycle takes priority over any retained legacy key.
@@ -169,15 +166,10 @@ ten continuous minutes without humans; `0` disables it. Joins and downloads
 reset the timer, and running matches continue. See [idle rotation](empty-lobby-rotation.md)
 for AMP and standalone configuration and recovery semantics.
 
-With a matching cycle-aware accepted image, startup validates every multi-cycle
-entry through that image's full-cycle validator before merging settings or
-launching the runtime. This offline Python container mounts only config/maps
-read-only, has no network or profile access, and uses bounded resources. Missing
-maps, invalid capacities, unsupported AI settings or an older image without the
-validator block the whole cycle. Single-entry startup retains its existing image
-validation. The ordinary-config/catalog runtime integration is a separate
-dependency; source-only tests in the existing `war3-dedicated:v0.4.1` image do
-not validate a new release runtime or establish gameplay/iCCup GREEN.
+Startup validates every map in the rotation against the matching runtime image.
+If a map is missing or its capacity or AI settings are invalid, correct the
+preset and try again. See [rotation validation](catalog-startup-integration.md)
+for the native checks.
 
 `start --preset ID` and `restart --preset ID` deliberately select a single
 preset only when the existing cycle has one entry. If it has multiple entries,

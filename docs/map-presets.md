@@ -54,12 +54,14 @@ replacement map.
 
 **Max concurrent matches** limits loading/running matches, from 1 to 5, default
 3. When full, the host waits for a match to finish before opening another lobby.
-An empty lobby stays on its current map until a match starts.
+An empty lobby advances after **10 minutes** without human players by default.
+Joining or starting a map download resets the timer. Set **Empty lobby rotation
+timeout (minutes)** to `0` to wait indefinitely for a match to start.
+[Empty lobby rotation](empty-lobby-rotation.md).
 
-Save settings and restart the **game instance** to apply them. The panel does
-not need to be rewritten. Updating an old template once may require reloading
-that instance's AMP management process so it discovers the replacement field.
-Later rotation edits use the existing field.
+Save settings and restart the **game instance** when players have finished.
+If you are migrating from the old **Map preset** dropdown, follow the
+[AMP migration guide](contracts/phase4-amp-migration.md) once.
 
 Standalone Docker uses the same runtime and presets. With `scripts/war3.py`, put
 `"map_cycle": ["my-map", "another-map"]` into `data/config/amp-settings.json`
@@ -126,10 +128,11 @@ operator settings and IDs. Existing maps are not repeatedly launched through an
 analyzer merely to regenerate bookkeeping. The runtime validates selected maps
 when preparing them.
 
-Removing a map removes its presets on refresh. If a removed preset is in the
-rotation, correct the rotation before starting; the host reports the missing ID
-rather than falling back to another map. Internal `selected.w3x` bootstrap copies
-and identical map content do not produce duplicate presets.
+Removing a map leaves its preset settings available. If that preset appears in
+the rotation, startup reports the missing map. Restore the file or remove its
+preset ID from the rotation, then start again. Delete the preset definition if
+you no longer need its settings. Discovery skips the internal `selected.w3x`
+copy and avoids duplicate presets for identical map content.
 
 ## Player messages
 
@@ -139,8 +142,9 @@ per line. Empty custom text disables the MOTD.
 
 **Lobby message interval (seconds)** controls recurring auto-start, vote and help
 hints, default 20 seconds. Vote hints follow auto-start notices by about 3.5
-seconds; help follows separately. Counts are recalculated when sent. Command
-replies remain immediate; this interval does not change empty-slot refresh.
+seconds. Below the voting minimum, the hint reports how many more humans are
+needed. At the minimum it invites players to type `!vote`. Command replies
+remain immediate. Empty-slot refresh uses its own setting.
 See [kick voting](kick-voting.md) and [message interval](lobby-message-interval.md).
 
 ## Modern W3I inspection and classic-client compatibility

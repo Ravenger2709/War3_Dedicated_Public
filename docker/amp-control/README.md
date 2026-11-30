@@ -10,6 +10,8 @@ Build from the repository root:
 docker build --platform linux/amd64 -t war3-amp-control:local docker/amp-control
 ```
 
-The template `amp/war3-production.kvp` defaults to `war3-amp-control:phase3-candidate`. If you use your own verified image, configure the matching tag in the local template before import. Runtime image, trusted release identity and account/map setup are separate and required. See [AMP operator guide](../../docs/operator-quickstart.md). This build runs no licensed Warcraft/Star assets and does not deploy or start an AMP instance.
+Set the Docker image in `amp/war3-production.kvp` to your built or trusted
+control image tag before import. Prepare the matching War3 runtime, release
+identity and instance data separately. [Install with AMP](../../docs/operator-quickstart.md).
 
 Sources and credits: [CubeCoders dockerfiles](https://github.com/CubeCoders/dockerfiles), [Docker CLI](https://github.com/docker-library/docker), [AMPTemplates](https://github.com/CubeCoders/AMPTemplates).

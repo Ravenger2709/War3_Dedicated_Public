@@ -1,14 +1,11 @@
-# Account setup through AMP
+# Account and map settings in AMP
 
-This feature prepares Star's saved AutoLogin profile from an ordinary account
-username and password. The operator enters both once, saves, and uses AMP
-Start/Restart. No AI assistance or recurring console work is needed. Star remains
-the application that authenticates; setup sends no authentication traffic and
-does not run Star, Wine, Guard, the game engine, or the native hostbot.
+Enter the iCCup account in AMP once. On Start, the launcher prepares a private
+Star profile and Star uses it to sign in. [Install with AMP](operator-quickstart.md) ·
+[Change account](#operator-flow) · [Edit maps](#preset-editor-and-lobby-rotation).
 
-The account username is independent of the lobby display name. Gameplay
-`host_name` continues to default to `War3HostBot`. Installing these sources does
-not change any existing account or deployment.
+The iCCup login and the bot's display name are separate settings. The default
+display name is `War3HostBot`.
 
 ## Operator flow
 
@@ -227,11 +224,9 @@ The account input uses the documented
 - **Lobby rotation (preset IDs JSON)**: an ordered JSON array such as
   `["footman-ultimate-ai", "another-map", "footman-ultimate-ai"]`.
 
-The old **Map preset** dropdown is replaced by the rotation field. Repeat IDs
-are allowed; one ID repeatedly hosts one map. Every ID must identify an enabled
-preset. With a presets file present, `manual` must be explicitly included and
-enabled if the operator wants to use it. Missing, disabled and removed entries
-reject Start instead of silently selecting a different map.
+Repeat IDs to host a map more than once per cycle. A single ID repeatedly hosts
+one map. Every ID must identify an enabled preset. To include `manual`, add and
+enable that preset explicitly. [Upgrade a template with the old dropdown](contracts/phase4-amp-migration.md).
 
 Ordinary definitions contain map/lobby names, start/vote settings and
 `ai.enabled`, `ai.target`, `ai.skill`. They require no review notes, capability
@@ -245,13 +240,10 @@ Short settings groups remain on one line. The editor text is never placed in
 gameplay settings. Conflicting saves from AMP and File Manager are retained and
 reported.
 
-Apply definitions while the game is stopped. Enter the desired IDs in
-**Lobby rotation**, then Start/Restart the game instance. Applying definitions
-preserves the rotation; fix a removed ID before starting. A running match is
-not changed by editing either field. Startup validates the entire cycle before
-launching it. A one-time old-template migration reloads the War3 management
-instance so AMP discovers the replacement field; ordinary edits use the same
-existing field afterwards.
+Save the definitions and list their IDs in **Lobby rotation**. Use the normal
+game-instance Start/Restart when you are ready to apply the settings. Saving
+the fields lets the current game continue. Startup validates every rotation
+entry, so remove missing or disabled IDs before you start.
 
 `prepare()` installs an empty editor input, its private baseline, and
 `control/preset-configmanifest.json` for source-only preparation. Bootstrap can
@@ -313,36 +305,10 @@ or validating pending JSON. The next normal restart performs full validation.
 Other update errors remain failures. The CLI without this flag remains strictly
 stopped-only.
 
-This explicit helper validates deployment/image identity and the stopped state,
-uses the same setup/profile locks, applies the editor, and regenerates enum
-choices from enabled IDs in the actual presets file. It never reads canonical
-account input, hashes a password, starts the runtime, or calls AMP. AMP Start
-also regenerates choices after accepting editor changes. An unchanged stale
-editor cannot cause the dropdown to ignore newer File Manager IDs.
-
-When installed in AMP, the helper updates only the map selector's `EnumValues`
-in `../war3-productionconfig.json`, the known template filename from
-`Meta.ConfigManifest`. It also refreshes an existing `../configmanifest.json`
-compatibility alias. Both names are fixed, and both files are validated before
-writing; other fields are preserved and failed preflight restores both files.
-Without either live file, the helper updates the prepared
-`control/preset-configmanifest.json`; installation must put that manifest under
-the configured name in the AMP datastore root. Symlinked or foreign manifests
-reject the operation. The helper never reads `GenericModule.kvp` to obtain
-arbitrary paths.
-
-For a new custom preset: save its definitions, apply while stopped, restart the
-AMP instance, reconnect, select the new ID, then Start.
-If inline actions are unavailable, use AMP's ordinary
-**Update** button to execute the local stage, restart the AMP control instance
-with the runtime stopped, reopen configuration, select the new preset, then
-Start. This fallback uses existing AMP controls and requires no plugin or
-additional server. Official CubeCoders templates serve as working-pattern
-references; no legacy-version rework is part of this change.
-This helper has no AMP authentication dependency
-and does not invoke those APIs. `ToolDiscovery` discovers binaries and is not
-used as a JSON command source. `list-presets --instance-dir .` is a read-only
-diagnostic that emits an ID-to-label JSON object from the actual presets file.
+For diagnostics, `python3 control/production.py list-presets --instance-dir .`
+lists the enabled IDs. Add new IDs directly to **Lobby rotation**. The stopped
+apply helper also refreshes enum metadata when an older installed template still
+declares it. The current text field uses the IDs entered by the operator.
 
 The source tests check the action contract, literal synthetic definitions, the wrapper
 string and actual output object, and generated selector values. They do not
@@ -370,7 +336,7 @@ The installed AMP 2.8 instance provides existing methods
 when upgrading. This template invokes none of these
 methods and requires no additional service or plugin.
 
-The coordinated runtime operator logger emits these exact UTC prose lines:
+The runtime logger emits these lines with the container's configured time zone:
 
 ```text
 2026-10-30 20:00:01 INFO native: Player joined: ActualName
@@ -418,9 +384,8 @@ synthetic console fixtures and do not establish live Analytics acceptance.
 
 ## Offline verification
 
-Run `test_account_setup.py` and `infra_test.py` inside the accepted RC4 image
-`sha256:b814ad9c299262a381eaa7bb18bafd0d73d6b314a0ae9394b18f3ef5f1a6b54f`,
-with network disabled, a read-only root and checkout, and UID/GID `1000:1000`.
+Run `test_account_setup.py` and `infra_test.py` with network disabled, a
+read-only checkout, and a non-root test user.
 The source-actor tests stub Docker completely and exercise real private-file
 permissions, file locks, atomic directory exchange, rollback, first setup,
 legacy fallback, image gates, stopped-state guards, redaction, and mount scopes.

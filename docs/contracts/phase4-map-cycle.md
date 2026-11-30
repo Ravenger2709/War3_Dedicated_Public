@@ -1,4 +1,4 @@
-# Phase 4: map cycle validation contract
+# Map rotation validation
 
 The validation functions remain read-only data APIs. In integration through
 `48b85e9`, public explicit `gameplay.map_cycle` configuration now reaches the

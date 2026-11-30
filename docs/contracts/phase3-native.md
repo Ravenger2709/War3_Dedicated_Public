@@ -1,4 +1,4 @@
-# Phase 3 native gameplay and supervisor contract
+# Native gameplay and supervisor interface
 
 Native code is the existing GHost++ at upstream
 `6ba90f426e96f80fe013a468d1e07151a510adbe`, distributed as the exact full

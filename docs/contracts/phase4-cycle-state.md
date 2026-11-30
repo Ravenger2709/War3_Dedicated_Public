@@ -1,4 +1,4 @@
-# Phase 4 cycle state and native lifecycle
+# Rotation state and native lifecycle
 
 `CycleState` is a single-owner state machine; it neither reads nor
 acknowledges the native journal nor controls a lobby. The opt-in production

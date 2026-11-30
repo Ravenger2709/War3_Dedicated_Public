@@ -1,4 +1,4 @@
-# Phase 4 AMP settings migration
+# Migrate AMP from one preset to lobby rotation
 
 Before installing or refreshing the cycle-aware AMP manifest for an existing
 instance, stop the instance, close settings editors and back up its private

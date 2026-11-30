@@ -1,89 +1,48 @@
-# War3 Dedicated — iCCup hostbot
+# War3 Dedicated
 
-[Русский](#по-русски) · [Third-party credits](ATTRIBUTION.md) · [Security](SECURITY.md)
+[Русский](#по-русски) · [Documentation](docs/README.md) · [Third-party credits](ATTRIBUTION.md) · [Security](SECURITY.md)
 
-An open-source, headless Warcraft III 1.26a lobby hostbot for iCCup. It combines a native **GHost++** game host with the user's own **Star** client running under Wine, a Python supervisor and a loopback relay. It can host supported AI maps, replace AI-controlled lobby slots with real players, vote to start and recreate lobbies after games. Only game TCP **6113** is exposed by the production runtime.
+Host Warcraft III: The Frozen Throne **1.26a** custom games on iCCup from a Linux amd64 Docker host. GHost++ serves the game, and Star Launcher signs in under Wine. Use Docker directly or manage the instance with AMP.
 
-**No Warcraft III, Star, maps, account profiles, passwords or private runtime images are included.** You must supply files you are legally permitted to use. Download the tested runtime image and matching release identity from [GitHub Releases](https://github.com/Ravenger2709/War3_Dedicated_Public/releases). The legacy Compose prototype is not the production iCCup runtime.
+## Start here
 
+For a ready-to-load image, download the runtime archive, release identity, checksums and source archive from the same [stable release](https://github.com/Ravenger2709/War3_Dedicated_Public/releases/tag/v0.4.1). Use the instructions in that release's source archive.
 
-## Official Star download and minimal game files
-
-**Official iCCup BETA Star Launcher:** [download page](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html) ([iCCup file directory](https://iccup.com/files.html)). Use **BETA Star**, not the older classic iCCup Launcher. The verified runtime requires **Star 4.3.75.75** and checks the exact 31 vendor files listed in [config/star-vendor-files.json](config/star-vendor-files.json). The public download may offer a newer version: do not bypass version/SHA checks; a newer Star must be tested and approved before use.
-
-**You do not have to install a full Warcraft III game on the AMP server.** The runtime Docker image already contains native GHost++, Wine, Xvfb and the bot. It intentionally does **not** ship the third-party Star files or Warcraft assets. Provide these sources **once during setup**:
-
-| Setup option | Source files to supply | Used after setup |
-| --- | --- | --- |
-| `--star-dir` | Folder with the extracted/updated official Star installation and `Launcher.exe` (not the downloaded installer executable) | Only 31 verified Star files are copied into private `vendor/star`; Star runs headlessly via Wine/Xvfb |
-| `--game-dir` | A folder containing `war3.exe`, `game.dll`, and `War3Patch.mpq` from your licensed Warcraft III **1.26a** | EXE/DLL are read-only metadata and never executed; MPQ supplies map-checksum data |
-| `--map` | Your permitted `.w3x` or `.w3m` map | The native bot hosts and transfers it to players |
-| `--redist` | Compatible VC2015 x86 redistributable installer (can be found under supported Star paths) | Used for the Wine runtime; setup validates its pinned SHA-256 |
-
-Setup copies just the allowlisted files into the **private instance data directories** and mounts them into the container. The original source folders are not needed for normal Start/Stop/Restart, but keep authorized backups for disaster recovery. **No Warcraft game engine or graphical game client runs on AMP**; the headless Star service is separate from the actual Warcraft III game.
-
-See [AMP one-time setup](docs/operator-quickstart.md#required-third-party-files-one-time-setup) and [standalone setup](docs/standalone.md#set-up-and-enter-the-account).
-
-
-## Components
-
-| Component | Purpose |
+| I want to… | Guide |
 | --- | --- |
-| `src/runtime/`, `src/supervisor/`, `src/bridge/` | Process supervision, iCCup Star relay, lobby/rehost state and health reporting |
-| `patches/` + `scripts/build-ghost.sh` | Explicit GHost++ upstream revision and compatibility/gameplay patch |
-| `docker/production/` | Multi-stage source-only runtime image packaging, without licensed assets |
-| `scripts/war3.py` | Standalone Docker management: setup, account, start, stop, restart, status, logs |
-| `amp/war3-production*` | Optional AMP Generic template and instance settings |
-| `config/presets.example.json` | Readable map presets with start/vote thresholds and computer settings |
+| Run on a Docker host | [Standalone installation](docs/standalone.md) |
+| Manage the bot with AMP | [AMP installation](docs/operator-quickstart.md) |
+| Set up an iCCup account | [Account settings](docs/account-setup.md) |
+| Add a map or change lobby settings | [Map presets and rotation](docs/map-presets.md) |
+| Build the current source | [Build and validation guide](docs/build-from-source.md) |
 
-No external database server is required; runtime state uses local SQLite. Wine and its dependencies run inside Docker, not on the host. AMP is **optional** and has its own Docker control image.
+The project provides the hostbot and container tooling. Bring your own Star installation, licensed Warcraft III files, a map and an iCCup account. Docker supplies Wine, Xvfb and GHost++. The Warcraft III game itself runs on the players' computers.
 
-## Installation and development
+| Setup option | Required files |
+| --- | --- |
+| `--star-dir` | An extracted **Star 4.3.75.75** installation containing `Launcher.exe`. Use the [official iCCup BETA Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html). |
+| `--game-dir` | `war3.exe`, `game.dll` and `War3Patch.mpq` from Warcraft III 1.26a. |
+| `--map` | A `.w3x` or `.w3m` map you can host. |
+| `--redist` | The pinned VC2015 x86 installer. Setup can find it in [supported Star directories](docs/operator-quickstart.md#3-prepare-the-instance-data). |
 
-1. Download the release image and its identity as described in [standalone setup](docs/standalone.md), or read [building a runtime from source](docs/build-from-source.md).
-2. For a verified immutable runtime plus corresponding trusted release identity, use [Docker standalone setup](docs/standalone.md) (Linux amd64, Docker, Python 3.10+) or the [AMP operator guide](docs/operator-quickstart.md).
-3. Supply your own licensed Warcraft III 1.26a and Star files, map and iCCup account via the private setup process. Account passwords are entered interactively or into AMP's private instance settings and must never be committed.
-4. For maps with verified AI support, edit `data/config/presets.json` and select the desired preset. See [presets](docs/map-presets.md) and [account setup](docs/account-setup.md).
+Setup checks [the required Star files](config/star-vendor-files.json) and copies the inputs into private instance storage. Keep that directory and the original licensed files backed up. Enter the account through the interactive CLI or the private AMP fields.
 
-With a properly prepared and accepted standalone instance:
+The runtime publishes game traffic on **TCP 6113**. The Star relay and status HTTP service stay inside the container. SQLite stores state locally.
 
-```bash
-python3 scripts/war3.py account
-python3 scripts/war3.py start
-python3 scripts/war3.py status
-python3 scripts/war3.py logs --tail 100
-python3 scripts/war3.py stop
-```
+## Current source
 
-Automated tests are in `tests/`; see [source build and validation](docs/build-from-source.md). Development and diagnostics do not require any real credentials. Never use the old legacy/offline container as a production iCCup runtime.
+The current source can host maps in an ordered rotation and run up to five loading or active matches through one native host. The next lobby opens as capacity allows. Per-map presets control auto-start, voting and computer difficulty. An empty lobby can advance on a timer while existing matches continue. [Configure presets and rotation](docs/map-presets.md).
 
-## Map Cycle development candidate
-
-The Phase 4 source adds an ordered `map_cycle`, per-map settings and up to five
-loading/running matches in one GHost process, with one Star/relay session and
-one public lobby. AMP is optional; standalone uses the same settings and runtime.
-The cursor advances on a durable native start, and active connections survive
-the next lobby opening on TCP 6113. See [map presets](docs/map-presets.md).
-
-These changes require a matching accepted runtime image and updated controller;
-the previously released v0.4.1 image does not certify Phase 4. Native/offline
-integration tests have passed, but real parallel Warcraft III clients, live
-iCCup rotation and deployment acceptance remain pending. See the
-[Phase 4 evidence checklist](docs/phase4-acceptance-status.md) before rollout.
-Unknown-crash ownership or unresolved cycle state blocks new hosting until
-reconciliation; it must not be erased to force a restart.
+Use a matching accepted runtime and its release identity for deployment. The stable v0.4.1 image is paired with its own checkout. [Build and validation guide](docs/build-from-source.md).
 
 ## Provenance and rights
 
-The native host is based on [GHost++](https://github.com/ghostBot/ghostplusplus), originally by **Trevor Hogan**, with important bundled dependencies credited separately. The compatibility/gameplay modifications are published as a patch against a pinned upstream commit. The design was informed by public [iCCup](https://iccup.com/dota/files.html), [PvPGN](https://github.com/pvpgn/pvpgn-server), [unmclient](https://github.com/mothefuunnick/unmclient), [IrInA-related sources](https://github.com/kirill-782/irinabot-ru-site) and the official [CubeCoders AMPTemplates](https://github.com/CubeCoders/AMPTemplates). Research references are not claims that their proprietary files or code have been incorporated. See [ATTRIBUTION.md](ATTRIBUTION.md) and [src/hostbot/NOTICE.md](src/hostbot/NOTICE.md) for author, license and redistribution details.
+The native host is based on [GHost++](https://github.com/ghostBot/ghostplusplus), originally by **Trevor Hogan**. Compatibility and gameplay changes are distributed as a patch against a pinned upstream revision. See [third-party credits](ATTRIBUTION.md) and [native component notices](src/hostbot/NOTICE.md).
 
-The project's original integration code is provided under the [Apache License 2.0](LICENSE); upstream components retain their respective terms. **This is an independent project**, not endorsed by Blizzard Entertainment, iCCup or CubeCoders.
+The integration code uses the [Apache License 2.0](LICENSE). Upstream dependencies retain their own licenses. War3 Dedicated is independent of Blizzard Entertainment, iCCup and CubeCoders.
 
 ## По-русски
 
-**Где скачать Star:** [официальная страница iCCup БЕТА Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html). Нужен именно Star, а не классический iCCup Launcher. Проверенная версия — **4.3.75.75**; более новую версию необходимо отдельно проверить на совместимость.
+Для запуска на Linux amd64 нужен Docker. AMP можно подключить для управления. Возьмите образ, исходники и `release-identity.json` из одного стабильного выпуска. Подготовьте свои файлы Star 4.3.75.75 и Warcraft III 1.26a, карту и отдельный аккаунт iCCup. [Стабильный выпуск](https://github.com/Ravenger2709/War3_Dedicated_Public/releases/tag/v0.4.1) · [Установка без AMP](docs/standalone.md) · [Установка в AMP](docs/operator-quickstart.md).
 
-**Полный Warcraft III на AMP устанавливать не нужно.** Для первоначального setup требуются файлы `war3.exe`, `game.dll`, `War3Patch.mpq` из вашей Warcraft III 1.26a, выбранная карта `.w3x`/`.w3m`, каталог распакованного Star и VC2015 x86. Настройка копирует только нужные файлы в закрытые данные инстанса. Docker уже содержит GHost++, Wine и Xvfb, а игровой движок не запускается. [Подробная инструкция для AMP](docs/operator-quickstart.md#required-third-party-files-one-time-setup).
-
-
-Этот репозиторий содержит исходники хост-бота Warcraft III для iCCup. Можно использовать Docker без AMP или подключить Generic-шаблон AMP. Для запуска нужны собственные файлы Star/Warcraft III, карта, отдельный iCCup-аккаунт и собранный/проверенный runtime-образ. Приватные конфигурации не публикуются; готовый образ и данные проверки доступны в GitHub Releases. Параметры автостарта, голосования и ИИ редактируются в [пресетах](docs/map-presets.md); инструкции по [Docker](docs/standalone.md) и [AMP](docs/operator-quickstart.md) доступны в репозитории.
+Порядок карт, автостарт, голосование и компьютеры задаются в пресетах. [Настройка карт](docs/map-presets.md).

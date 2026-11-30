@@ -1,14 +1,11 @@
-# Operator quickstart
+# Install with AMP
 
-The [empty lobby rotation timeout](empty-lobby-rotation.md) defaults to ten
-minutes without human players. AMP exposes it under Map presets. `0` disables it;
-joins reset the timer and running matches continue.
+You need AMP with a Docker Engine on a Linux amd64 host. The AMP control
+container manages a separate War3 runtime container. Start with a trusted runtime
+image, its release identity and the matching source archive. For the current
+checkout, use a runtime built and accepted from that source. [Release downloads](https://github.com/Ravenger2709/War3_Dedicated_Public/releases) · [Build guide](build-from-source.md).
 
-Use a trusted release checkout and its maintainer-exported release identity. The runtime image and identity can be downloaded from GitHub Releases as described in [standalone setup](standalone.md), or built and validated following [source build and validation](build-from-source.md). Use an
-already installed Docker service and AMP, and your own licensed Star/Warcraft
-files. Routine setup needs no AI, manual 31-file copying, or host dependency
-installation. The setup command prepares files locally; AMP Start later starts
-the runtime and original Star authentication.
+If you use Docker without AMP, follow the [standalone guide](standalone.md).
 
 
 ## Required third-party files (one-time setup)
@@ -26,12 +23,10 @@ These paths must be accessible **on the host executing setup**, for example in a
 
 ## 1. Make the two images available
 
-The release maintainer builds and accepts the runtime through the production
-release process. Obtain its immutable `repository@sha256:…` pull reference and
-`release-identity.json` through your trusted release channel. Treat that JSON as
-an approval document: receiving an arbitrary JSON from an unknown source does
-not establish trust. It contains public gate/source hashes and image metadata,
-with no proprietary assets or account credentials.
+For a release archive, verify the checksums and load the runtime as shown in
+[standalone installation](standalone.md#requirements). Keep the release identity
+with the matching image. It contains the approval and image metadata checked
+during setup.
 
 If using a registry rather than the release archive, authenticate as needed and pull the supplied runtime and control digest references:
 
@@ -43,17 +38,13 @@ docker pull "$CONTROL_PULL_REF"
 Alternatively build the trusted control image from its pinned base images:
 
 ```bash
-docker build -t war3-amp-control:phase3-candidate docker/amp-control
+docker build --platform linux/amd64 -t war3-amp-control:local docker/amp-control
 ```
 
-Select the trusted control image in the AMP template's specific Docker image
-setting (the supplied template uses `war3-amp-control:phase3-candidate`; a pulled
-control image can be tagged to that local name). Container policy must remain
-**Required**. The control image contains AMP/Python/Docker CLI; the runtime
-contains Wine/native services. Give only the trusted control container the
-extra `/var/run/docker.sock` mount. The actual runtime receives no Docker socket.
-Setup never changes repository or registry visibility. It does not log in,
-pulls, builds, tags, pushes or changes an image.
+Set the AMP template's Docker image to the control image you built or pulled.
+Keep the container policy **Required**. Mount `/var/run/docker.sock` into the
+trusted control container only. That socket grants Docker administrator access.
+[AMP control image](../docker/amp-control/README.md).
 
 ## 2. Create a stopped managed AMP instance
 
@@ -69,7 +60,7 @@ directory, verify its exact path and remove only that empty directory with
 `rmdir`. Setup refuses every existing destination, including empty directories
 and links. It never replaces another server's files.
 
-## 3. Run one setup command as the data owner
+## 3. Prepare the instance data
 
 Run from the trusted release checkout on the Docker host as the non-root owner
 of the AMP instance data. Its UID/GID must also be the runtime data owner. The
@@ -96,23 +87,10 @@ installer is at `Star/vc_redist.x86.exe`, `Star/redist/vc_redist.x86.exe`, or
 ID or reference. If omitted, setup uses the identity's immutable pull reference,
 or its original approved ID when no pull reference was exported.
 
-Before copying assets, setup checks the original main-approved 12-PASS gate,
-its source digest, the local image's **entire Config**, ordered RootFS layers,
-and linux/amd64 platform against the trusted identity. This permits the known
-Docker index-ID/classic-config-ID difference only when all those values match
-exactly. `acceptance.json` then uses the local inspect ID, while
-`release-correlation.json` preserves the original approved gate, all source
-hashes and checks, trusted-input hash, and image correlation. The existing
-production gate validator remains strict. Without a release identity,
-`--gate /absolute/main-approved.json` is available only for an **exact** accepted
-local image ID; it cannot translate IDs.
-
-Use the checkout paired with that accepted release. Setup verifies the static
-configuration-validator source hashes against the gate, then parses the final
-merged settings and checks their runtime mount paths before copying assets.
-Example gameplay defaults such as the display name can still be merged normally.
-Newer settings schemas cannot silently be paired with an older accepted runtime.
-Native LAN advertisements stay on loopback.
+Setup verifies the source, image and platform against the release identity
+before copying assets. Keep the image and checkout paired if setup reports an
+identity mismatch. Maintainers with an accepted exact image ID can supply its
+gate with `--gate /absolute/main-approved.json`.
 
 Setup validates the release-approved `config/star-vendor-files.json` and copies
 only its 31 named Star files. It verifies the VC2015 installer SHA-256:
@@ -144,36 +122,24 @@ Star/game installation.
 
 ## 4. Configure account and map, then Start
 
-In the integrated release, enter the bot account in the new instance's **Account**
-UI, or edit `control/account-input.json` through AMP File Manager. The account
-helper supplied by that release generates the private autologin profile under
-`vendor/profile` at Start. Setup does not copy an existing profile, accept a
-password argument, authenticate, or generate autologin credentials itself.
+In **War3_Dedicated → Account**, enter the iCCup username and password. The bot
+generates the private Star profile at Start. For File Manager and terminal
+options, see [account settings](account-setup.md).
 
 The File Manager root is already `war3-production`: open
 `data/config/presets.json`, `vendor/profile`, and `control/account-input.json`
 directly, without another `war3-production/` prefix. Keep these private files
 out of Git, issue attachments, images and release artifacts.
 
-Setup writes one enabled preset to `data/config/presets.json`, using the chosen
-map's `selected.w3x` filename, and selects its ID in `amp-settings.json`.
-Ordinary maps get `selected-map`, their analyzed title/player capacity, AI off,
-automatic countdown off, and thresholds bounded by human slots. No initial map
-filename editing is needed, including when the release has no presets example.
-Maps without two human slots need an explicit supported AI preset; setup rejects
-an unsupported one rather than preparing an unusable lobby.
+Setup creates the first map preset and selects it automatically. In **Map
+presets**, check that **Lobby rotation (preset IDs JSON)** contains that preset's
+ID. Add maps later through File Manager and append their preset IDs in the order
+you want to host them. [Map presets and lobby rotation](map-presets.md).
 
-The exact Footman map can instead get `footman-ultimate-ai`: the internal
-curated source fixture must match its gate hash, and the actual map/script
-must match that fixture. Its gameplay settings are copied into the readable
-preset without technical approval records. Other maps start with AI disabled;
-enabling it requires controller support detected in the actual map script.
-
-After installing the AMP template, verify **Lobby rotation (preset IDs JSON)**
-contains the generated ID. Add later map IDs to that JSON array in the desired
-order; there is no separate single-map selector. See [map presets](map-presets.md)
-for the shared AMP/standalone format. The lobby display name defaults to
-`War3HostBot`; runtime validation remains authoritative.
+Click **Start** and open **Console**. `Lobby is ready.` confirms that the
+supervisor accepted the current lobby's publication. Publish **TCP 6113** for
+game traffic. Keep the relay and HTTP status ports on container loopback.
+[Console and readiness](operator-logs.md).
 
 ## Maintainer: export a release identity
 

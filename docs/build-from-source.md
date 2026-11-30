@@ -1,6 +1,8 @@
 # Building and validating from source
 
-Prebuilt runtime images and matching identities are distributed separately through GitHub Releases. The instructions below document the build inputs; they are **not** a claim that an untested local build is production-ready. The exact build remains deliberately pinned and rejects mismatched source or image IDs.
+Use this guide to build the current checkout. For an installation from an
+existing runtime archive, use the source and release identity shipped with
+that image. [GitHub Releases](https://github.com/Ravenger2709/War3_Dedicated_Public/releases).
 
 Requirements: Linux amd64, Docker Engine/BuildKit, Python 3.10+, network access to the official upstream dependencies for the initial builds, and sufficient disk space. Only build from a source revision you trust. None of the commands require proprietary Warcraft, map, account or Star files.
 
@@ -42,10 +44,13 @@ Only after successful checks may a maintainer issue and distribute the version-s
 
 With that accepted runtime, follow [standalone setup](standalone.md) or [AMP setup](operator-quickstart.md). The operator supplies their own lawful Star/Warcraft/map files **at instance setup, never during the Docker build**, and provides an iCCup account through the private interactive/account UI. `/data` is persistent. Only TCP 6113 should be public; loopback HTTP 8080 and Star relay 16112 must remain unexposed.
 
-To run Python-only focused checks from the checkout, use the standard library runner (some tests additionally require Docker, a compiled native host or synthetic fixtures):
+Run these checks from the repository root. The first group covers presets,
+logging and supervision. The second covers rotation and process ownership.
+Some subtests need additional fixtures and skip when those are unavailable.
 
 ```bash
-python3 -m unittest discover -s tests/phase3 -p 'test_*.py'
+PYTHONPATH="$PWD" python3 -m unittest discover -s tests/phase3 -p 'test_*.py'
+python3 -m unittest discover -s tests/phase4 -p 'test_*.py'
 python3 -m unittest discover -s tests/bridge -p 'test_*.py'
 python3 scripts/check-public-tree.py
 ```

@@ -1,7 +1,7 @@
-# Phase 4 acceptance evidence checklist
+# Map rotation and concurrent matches test record
 
-Updated 2026-11-02 for the local Phase 4 candidate with English MOTD and
-separate periodic lobby reminders.
+This historical record describes the local candidate tested on 2026-11-02
+with an English MOTD and separate periodic lobby reminders.
 This checklist is not an acceptance gate or a release identity.
 **No MAP CYCLE, MULTI-MATCH, ICCUP, AMP or GAMEPLAY GREEN is asserted.**
 Earlier [candidate evidence](acceptance-evidence.md) and
