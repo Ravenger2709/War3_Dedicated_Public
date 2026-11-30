@@ -86,22 +86,29 @@ class OperatorLogTests(unittest.TestCase):
         self.recorder.feed(wire(phase='COUNTDOWN', players=1, computer_players=5, countdown=5))
         self.recorder.feed(wire(phase='COUNTDOWN', players=1, computer_players=5, countdown=4))
         self.recorder.feed(wire(phase='IN_GAME', players=1, computer_players=5, active_games=1))
-        self.recorder.feed(wire(host_counter=2))
+        self.recorder.feed(wire(game_name='Other map', host_counter=2, active_games=1))
+        self.recorder.feed('[GAME: Other map] player [Bob|198.51.100.10] joined the game')
+        self.recorder.feed(wire(phase='IN_GAME', game_name='Other map', host_counter=2, active_games=2))
+        self.assertNotIn('Game ended:', self.recorder.output.getvalue())
+        self.assertEqual(self.names(LEFT), [])
+
+        self.recorder.feed('[GHOST] deleting game [Footman Ultimate AI]')
+        self.recorder.feed(wire(host_counter=3, active_games=1))
         console = self.recorder.output.getvalue()
         for text in ('Participants: 1 humans, 5 computers.', 'Countdown started (5 seconds).',
                      'Game started: Footman Ultimate AI.', 'Game ended: Footman Ultimate AI.',
-                     'Lobby rehosted: Footman Ultimate AI (0 humans, 6 computers).'):
+                     'Lobby rehosted: Other map (0 humans, 6 computers).'):
             self.assertIn(text, console)
         self.assertEqual(console.count('Countdown started'), 1)
-        self.assertEqual(self.names(JOIN), ['Alice'])
+        self.assertEqual(self.names(JOIN), ['Alice', 'Bob'])
         self.assertEqual(self.names(LEFT), ['Alice'])
         self.assertNotIn('198.51.100.9', console)
         self.assertNotIn('#', console)
-        self.recorder.feed(wire(phase='IN_GAME', host_counter=2, active_games=1))
-        self.recorder.feed(wire(host_counter=3))
         self.assertEqual(self.recorder.output.getvalue().count('Lobby rehosted:'), 2)
+        self.assertEqual([entry['name'] for entry in self.journal() if entry['event'] == 'game_ended'],
+                         ['Footman Ultimate AI'])
 
-    def test_countdown_cancel_and_idle_end_do_not_invent_player_identities(self):
+    def test_countdown_cancel_and_idle_telemetry_do_not_invent_game_end(self):
         self.recorder.feed(wire())
         self.recorder.feed(wire(phase='COUNTDOWN', countdown=3))
         self.recorder.feed(wire())
@@ -109,7 +116,7 @@ class OperatorLogTests(unittest.TestCase):
         self.recorder.feed(wire(phase='IN_GAME', active_games=1))
         self.recorder.feed(wire(phase='IDLE', active_games=0, game_name='', host_counter=0))
         self.recorder.feed(wire(phase='IDLE', active_games=0, game_name='', host_counter=0))
-        self.assertEqual(self.recorder.output.getvalue().count('Game ended:'), 1)
+        self.assertNotIn('Game ended:', self.recorder.output.getvalue())
         self.assertEqual(self.names(JOIN), [])
         self.assertEqual(self.names(LEFT), [])
 
@@ -147,6 +154,7 @@ class OperatorLogTests(unittest.TestCase):
         self.recorder.feed('[GAME: Example] player [Other|198.51.100.2] joined the game')
         self.recorder.feed('[GHOST] deleting current game [Example]')
         self.assertEqual(self.names(LEFT)[-1], 'Other')
+        self.assertNotIn('Game ended:', self.recorder.output.getvalue())
 
     def test_same_identity_in_two_game_logs_leaves_only_after_final_game(self):
         for game in ('A', 'B'):
@@ -159,6 +167,7 @@ class OperatorLogTests(unittest.TestCase):
 
     def test_chat_rejected_joins_ai_virtual_hosts_and_unsafe_names_never_match_analytics(self):
         for raw in ('[GAME: A] [Eve]: [GAME: A] player [Eve|198.51.100.1] joined the game',
+                    '[GAME: A] [Lobby] [Eve]: [GHOST] deleting game [A]',
                     '[GAME: A] player [Rejected|198.51.100.1] is trying to join the game over LAN but used an incorrect entry key',
                     '[GAME: A] creating virtual host [War3HostBot]',
                     '[GAME: A] computer [Computer 1] joined the game',
@@ -173,6 +182,7 @@ class OperatorLogTests(unittest.TestCase):
             self.recorder.feed('[GAME: A] player [' + name + '|198.51.100.1] joined the game')
         self.assertEqual(self.names(JOIN), [])
         self.assertEqual(self.names(LEFT), [])
+        self.assertFalse(any(entry['event'] == 'game_ended' for entry in self.journal()))
         self.assertIn('Lobby message: Player joined: Spoof', self.recorder.output.getvalue())
 
     def test_secret_redaction_is_preserved_in_console_and_machine_journal(self):

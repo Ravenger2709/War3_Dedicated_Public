@@ -16,7 +16,7 @@ REFRESH_INTERVAL = 300
 FAILURE_INTERVAL = 60
 JOIN = re.compile(r'\[GAME: (?P<game>[^\]\r\n]{1,256})\] player \[(?P<name>[^\]|\r\n]{1,64})\|[^\]|\r\n]{1,64}\] joined the game')
 LEAVE = re.compile(r'\[GAME: (?P<game>[^\]\r\n]{1,256})\] deleting player \[(?P<name>[^\]\r\n]{1,64})\]: [^\r\n]*')
-DELETED = re.compile(r'\[GHOST\] deleting (?:current )?game \[(?P<game>[^\]\r\n]{1,256})\]')
+DELETED = re.compile(r'\[GHOST\] deleting (?P<lobby>current )?game \[(?P<game>[^\]\r\n]{1,256})\]')
 LOCAL = re.compile(r'(?:\[GAME: [^\]\r\n]{1,256}\] \[Local\]:|\[LOCAL: [^\]\r\n]{1,256}\]) (?P<message>[^\r\n]{1,4096})')
 LOBBY_CHAT = re.compile(r'\[GAME: [^\]\r\n]{1,256}\] \[Lobby\] \[(?P<name>[^\]\r\n]{1,64})\]: (?P<message>[^\r\n]{1,4096})')
 STATES = {
@@ -74,7 +74,7 @@ class OperatorEvents:
         self.refresh_at = self.failure_at = None
         return events
 
-    def peer_line(self, line):
+    def native_line(self, line):
         line = line.rstrip('\r\n')
         joined, left = JOIN.fullmatch(line), LEAVE.fullmatch(line)
         if joined or left:
@@ -91,20 +91,18 @@ class OperatorEvents:
                 self.peers.remove(peer)
                 return [] if any(other == name for _, other in self.peers) else [('player_left', {'name': name})]
         deleted = DELETED.fullmatch(line)
-        return self.clear_peers(deleted['game']) if deleted else []
+        if deleted is None:
+            return []
+        game = deleted['game']
+        events = [] if deleted['lobby'] else [('game_ended', {'name': game})]
+        events.extend(self.clear_peers(game))
+        return events
 
     def state(self, state, now):
         old, events = self.previous, []
         new_lobby = (state['phase'] == 'LOBBY' and
                      (old is None or old['host_counter'] != state['host_counter']))
-        ended = old is not None and (old['active_games'] > 0 and state['active_games'] == 0
-                                    or old['phase'] == 'IN_GAME' and state['phase'] not in ('IN_GAME', 'COUNTDOWN'))
-        if ended:
-            events.append(('game_ended', {'name': old['game_name']}))
-            events.extend(self.clear_peers(old['game_name']))
         if new_lobby:
-            if old is not None:
-                events.extend(self.clear_peers())
             events.append(('lobby_rehosted' if self.last_lobby else 'lobby_opened',
                            {'name': state['game_name'], 'humans': state['players'], 'computers': state['computer_players']}))
             self.last_lobby = state['host_counter']
@@ -268,7 +266,7 @@ class OperatorLogMixin:
 
     def operator_native_line(self, line):
         with self.guard:
-            self._operator_emit(self._operator().peer_line(line))
+            self._operator_emit(self._operator().native_line(line))
 
     def operator_native_state(self, state):
         with self.guard:

@@ -55,8 +55,10 @@ existing private runtime directory. Console filtering does not discard journal
 records. Existing sensitive-diagnostic redaction applies to both outputs.
 
 Only changed human/computer counts and lifecycle transitions produce population,
-countdown, game, and rehost messages. Countdown ticks and unchanged four-second
-heartbeats are silent. Actual native `[GAME: lobby] [Local]: message` records
+countdown, game, and rehost messages. `Game ended` is emitted when GHost retires
+that match from its running games, even if another lobby or match is open.
+Countdown ticks and unchanged four-second heartbeats are silent.
+Actual native `[GAME: lobby] [Local]: message` records
 preserve explanations
 such as ping requirements and start-vote rejections, with a `Lobby message:`
 prefix; identical immediate repetitions are suppressed for five seconds. The
