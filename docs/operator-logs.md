@@ -15,14 +15,15 @@ Production stdout and AMP Console use concise English messages:
 2026-10-30 20:10:01 INFO native: Lobby rehosted: Footman Ultimate AI (0 humans, 6 computers).
 ```
 
-These are illustrative messages, not a record of gameplay executed by these
-tests. Runtime stdout timestamps are UTC, followed by `INFO`, `WARN` or `ERROR`,
-component, and prose. The AMP template removes that duplicate UTC prefix with
+These are illustrative messages. Runtime stdout timestamps use the container's
+local time zone, followed by `INFO`, `WARN` or `ERROR`, component, and prose.
+Set `TZ=Europe/Minsk` in the container environment to display Minsk time. The
+AMP template removes the timestamp prefix with
 the supported [Generic console filter](https://github.com/CubeCoders/AMP/wiki/Configuring-the-%27Generic%27-AMP-module#console).
 AMP shows its own entry timestamp in the browser's local timezone (for Minsk,
 UTC+3). This avoids two different times on the same console row. Existing
-console history is not rewritten. Structured JSONL and Docker stdout retain
-UTC timestamps for diagnostics. Readiness and Analytics patterns accept the
+console history is preserved. Structured JSONL retains UTC timestamps for
+diagnostics. Readiness and Analytics patterns accept the
 line both before and after filtering.
 The change applies to `ICCupSupervisor` and `OfflineProductionSupervisor`.
 The legacy generic supervisor and command/HTTP response formats are unchanged.

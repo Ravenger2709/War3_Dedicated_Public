@@ -303,4 +303,6 @@ class OperatorLogMixin:
             rendered = events.prose(kind, fields)
             if rendered:
                 level, component, message = rendered
-                print(f'{instant:%Y-%m-%d %H:%M:%S} {level} {component}: {message}', file=self.output, flush=True)
+                local_time = instant.astimezone()
+                print(f'{local_time:%Y-%m-%d %H:%M:%S} {level} {component}: {message}',
+                      file=self.output, flush=True)
