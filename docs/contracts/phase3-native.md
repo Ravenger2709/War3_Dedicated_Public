@@ -102,20 +102,16 @@ second countdown, and repeated game-start callbacks do not load twice. Ballots
 clear on loading. The displayed countdown uses seconds, retaining native
 500-ms scheduling and configured delay.
 
-While below the automatic-start threshold, the lobby notice reports that
-threshold and the missing real humans, followed by the voting population
-minimum `max(bot_vote_min_players, NativeMinimumHumans())` and its missing
-humans. Computers never reduce either missing-human count. For one human,
-custom autostart six and voting minimum four, the notice is:
-`Auto-start requires 6 human players (5 more needed). Voting requires at least 4 human players (3 more needed). Type !vote when ready.`
-The voting minimum uses `human player` when it is one; remaining counts never
-go below zero. Disabled voting instead appends `Voting is disabled.` and no
-invitation. A denied `!vote` below its population minimum reports the same
-minimum and missing count. Automatic-start notices do not bypass map,
-connection, team or other readiness checks; those still run before countdown.
-The existing five-second limiter for denied commands remains unchanged.
-With preset autostart four and voting minimum two, one human instead sees
-`Auto-start requires 4 human players (3 more needed). Voting requires at least 2 human players (1 more needed). Type !vote when ready.`
+The auto-start notice reports its threshold and how many more humans are
+needed. The separate voting reminder uses the current human population and
+the voting minimum `max(bot_vote_min_players, NativeMinimumHumans())`.
+Computers count toward neither threshold. With one human and a voting minimum
+of two, the reminder says `Voting requires at least 1 more human player. Type
+"!vote" to start map`. At the minimum it says `Enough players to vote. Type
+"!vote" to start map`. When voting is disabled the bot skips the reminder.
+A denied `!vote` still reports the minimum and how many humans are missing,
+subject to its five-second limiter. Map, connection, team and other readiness
+checks still run before countdown.
 
 `!status` sends the public bot name, current lobby/map basename, eligible human
 population, map-bounded maximum, autostart threshold, ballots/quorum,

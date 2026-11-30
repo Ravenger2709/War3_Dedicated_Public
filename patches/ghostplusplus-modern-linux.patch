@@ -405,7 +405,7 @@ index 8b54fcd..864ac7a 100644
  	// record everything we need to ban each player in case we decide to do so later
  	// this is because when a player leaves the game an admin might want to ban that player
 diff --git a/ghost/game_base.cpp b/ghost/game_base.cpp
-index 121bc52..64ba1bd 100644
+index 121bc52..f2ab5d0 100644
 --- a/ghost/game_base.cpp
 +++ b/ghost/game_base.cpp
 @@ -25,6 +25,7 @@
@@ -1355,7 +1355,7 @@ index 121bc52..64ba1bd 100644
  		}
  		else
  		{
-@@ -4431,24 +4731,102 @@ void CBaseGame :: StartCountDown( bool force )
+@@ -4431,24 +4731,113 @@ void CBaseGame :: StartCountDown( bool force )
  			if( StillDownloading.empty( ) && NotSpoofChecked.empty( ) && NotPinged.empty( ) )
  			{
  				m_CountDownStarted = true;
@@ -1436,7 +1436,18 @@ index 121bc52..64ba1bd 100644
 +        if(m_NativeVoteReminderDueMS && now>=m_NativeVoteReminderDueMS)
 +        {
 +            m_NativeVoteReminderDueMS=0; m_NativeVoteReminderLastSentMS=now;
-+            if(humans) SendAllChat(NativeHumanRequirement("Voting requires at least ",max(m_NativeGameplay.VoteMinPlayers,NativeMinimumHumans()),humans)+" Type \"!vote\" to start map");
++            if(humans)
++            {
++                const uint32_t minimum = max(m_NativeGameplay.VoteMinPlayers, NativeMinimumHumans());
++                string message = "Enough players to vote.";
++                if(humans < minimum)
++                {
++                    const uint32_t missing = minimum - humans;
++                    message = "Voting requires at least " + UTIL_ToString(missing)
++                              + (missing == 1 ? " more human player." : " more human players.");
++                }
++                SendAllChat(message + " Type \"!vote\" to start map");
++            }
 +        }
 +    }
 +    else m_NativeVoteReminderDueMS=0;
@@ -1468,7 +1479,7 @@ index 121bc52..64ba1bd 100644
  		// check if everyone has the map
  
  		string StillDownloading;
-@@ -4522,14 +4900,19 @@ void CBaseGame :: StartCountDownAuto( bool requireSpoofChecks )
+@@ -4522,14 +4911,19 @@ void CBaseGame :: StartCountDownAuto( bool requireSpoofChecks )
  
  		if( StillDownloading.empty( ) && NotSpoofChecked.empty( ) && NotPinged.empty( ) )
  		{
@@ -1489,7 +1500,7 @@ index 121bc52..64ba1bd 100644
  	// disconnect every player and set their left reason to the passed string
  	// we use this function when we want the code in the Update function to run before the destructor (e.g. saving players to the database)
  	// therefore calling this function when m_GameLoading || m_GameLoaded is roughly equivalent to setting m_Exiting = true
-@@ -4581,6 +4964,7 @@ void CBaseGame :: DeleteVirtualHost( )
+@@ -4581,6 +4975,7 @@ void CBaseGame :: DeleteVirtualHost( )
  
  void CBaseGame :: CreateFakePlayer( )
  {
@@ -1497,7 +1508,7 @@ index 121bc52..64ba1bd 100644
  	if( m_FakePlayerPID != 255 )
  		return;
  
-@@ -4605,6 +4989,7 @@ void CBaseGame :: CreateFakePlayer( )
+@@ -4605,6 +5000,7 @@ void CBaseGame :: CreateFakePlayer( )
  
  void CBaseGame :: DeleteFakePlayer( )
  {
@@ -1505,7 +1516,7 @@ index 121bc52..64ba1bd 100644
  	if( m_FakePlayerPID == 255 )
  		return;
  
-@@ -4618,3 +5003,618 @@ void CBaseGame :: DeleteFakePlayer( )
+@@ -4618,3 +5014,618 @@ void CBaseGame :: DeleteFakePlayer( )
  	SendAllSlotInfo( );
  	m_FakePlayerPID = 255;
  }

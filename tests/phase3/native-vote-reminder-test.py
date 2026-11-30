@@ -18,7 +18,7 @@ def load(name,path):
 gameplay=load('reminder_gameplay','tests/phase3/native-test.py')
 wait=gameplay.wait
 AUTO='Auto-start requires '
-VOTE='Voting requires at least '
+VOTE=('Voting requires at least ', 'Enough players to vote.')
 
 def messages(peer,prefix):
     result=[]
@@ -54,8 +54,11 @@ class VoteReminderTests(unittest.TestCase):
     def reminder(self,peer,required,humans,after=None):
         wait(lambda:any(after is None or stamp>after for stamp,_ in messages(peer,VOTE)),6)
         stamp,text=next((stamp,text) for stamp,text in messages(peer,VOTE) if after is None or stamp>after)
-        word='player' if required==1 else 'players'
-        self.assertEqual(text,f'Voting requires at least {required} human {word} ({max(0,required-humans)} more needed). Type "!vote" to start map')
+        missing=required-humans
+        word='player' if missing==1 else 'players'
+        expected=(f'Voting requires at least {missing} more human {word}.' if missing>0
+                  else 'Enough players to vote.')
+        self.assertEqual(text,expected+' Type "!vote" to start map')
         return stamp
 
     def test_four_two_delay_fresh_join_counts_and_repeated_calls_do_not_postpone(self):
@@ -96,12 +99,12 @@ class VoteReminderTests(unittest.TestCase):
         n=self.start(auto=False);a=n.peer('First')
         wait(lambda:len(messages(a,VOTE))==1,12)
         first,text=messages(a,VOTE)[0]
-        self.assertEqual(text,'Voting requires at least 2 human players (1 more needed). Type "!vote" to start map')
+        self.assertEqual(text,'Voting requires at least 1 more human player. Type "!vote" to start map')
         b=n.peer('Second');wait(lambda:n.state()['players']==2)
         wait(lambda:len(messages(a,VOTE))==2,12)
         second,text=messages(a,VOTE)[1]
         self.assertGreaterEqual(second-first,9.5);self.assertLessEqual(second-first,10.6)
-        self.assertEqual(text,'Voting requires at least 2 human players (0 more needed). Type "!vote" to start map')
+        self.assertEqual(text,'Enough players to vote. Type "!vote" to start map')
         self.assertFalse(messages(a,AUTO));self.assertEqual(n.state()['phase'],'LOBBY')
         self.assertFalse(b.disconnected)
 
@@ -197,7 +200,7 @@ class ConcurrentReminderTests(unittest.TestCase):
         self.assertIsNotNone(start)
         vote=messages(b,VOTE);self.assertEqual(len(vote),1)
         self.assertEqual(messages(b,AUTO)[0][1],'Auto-start requires 3 human players (2 more needed).')
-        self.assertEqual(vote[0][1],'Voting requires at least 2 human players (1 more needed). Type "!vote" to start map')
+        self.assertEqual(vote[0][1],'Voting requires at least 1 more human player. Type "!vote" to start map')
         self.assertGreaterEqual(vote[0][0]-start,3.2);self.assertLessEqual(vote[0][0]-start,4.2)
         echoes=[stamp for stamp,frame in zip(a.frame_times,a.frames) if start<=stamp<=vote[0][0] and frame[1]==0x0c and len(frame)>8]
         self.assertGreaterEqual(len(echoes),15)
