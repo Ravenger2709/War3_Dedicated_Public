@@ -5,6 +5,7 @@ Stdlib-only. Supports both local instances (--instance) and remote SSH hosts
 (--ssh-host + --remote-dir) without requiring sudo or restarting Docker/Wine/Star.
 """
 import argparse
+import base64
 from dataclasses import dataclass
 import hashlib
 import json
@@ -12,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import struct
 import subprocess
@@ -318,10 +320,14 @@ class SshTarget:
         self.ssh_host = ssh_host
         self.remote_dir = remote_dir
 
-    def _run_remote_py(self, script, *, stdin_bytes=b"", timeout=60):
+    def _run_remote_py(self, script, *extra_args, stdin_bytes=b"", timeout=60):
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        runner = f"import base64;exec(base64.b64decode('{encoded}'))"
+        remote_argv = ["python3", "-B", "-c", runner, self.remote_dir, *extra_args]
+        remote_cmd = " ".join(shlex.quote(arg) for arg in remote_argv)
         cmd = [
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            self.ssh_host, "python3", "-B", "-c", script, self.remote_dir,
+            self.ssh_host, remote_cmd,
         ]
         result = subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=timeout)
         if result.returncode != 0:
@@ -386,14 +392,7 @@ finally:
     if os.path.exists(tmp):
         os.unlink(tmp)
 """
-        cmd = [
-            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            self.ssh_host, "python3", "-B", "-c", script, self.remote_dir, filename, expected_sha256,
-        ]
-        result = subprocess.run(cmd, input=data, capture_output=True, timeout=180)
-        if result.returncode != 0:
-            err = result.stderr.decode("utf-8", errors="replace").strip()
-            raise SyncError(f"Map upload failed for {filename}: {err[-400:]}")
+        self._run_remote_py(script, filename, expected_sha256, stdin_bytes=data, timeout=180)
 
     def write_configs(self, presets, supervisor, amp_settings):
         payload = json.dumps({
