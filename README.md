@@ -14,6 +14,7 @@ For a ready-to-load image, download the runtime archive, release identity, check
 | Manage the bot with AMP | [AMP installation](docs/operator-quickstart.md) |
 | Set up an iCCup account | [Account settings](docs/account-setup.md) |
 | Add a map or change lobby settings | [Map presets and rotation](docs/map-presets.md) |
+| Sync maps & hot-reload via CLI | [Map sync CLI and idle hot-reload](docs/map-sync-cli.md) |
 | Build the current source | [Build and validation guide](docs/build-from-source.md) |
 
 The project provides the hostbot and container tooling. Bring your own Star installation, licensed Warcraft III files, a map and an iCCup account. Docker supplies Wine, Xvfb and GHost++. The Warcraft III game itself runs on the players' computers.
@@ -45,4 +46,4 @@ The integration code uses the [Apache License 2.0](LICENSE). Upstream dependenci
 
 Для запуска на Linux amd64 нужен Docker. AMP можно подключить для управления. Возьмите образ, исходники и `release-identity.json` из одного стабильного выпуска. Подготовьте свои файлы Star 4.3.77.77 и Warcraft III 1.26a, карту и отдельный аккаунт iCCup. [Стабильный выпуск](https://github.com/Ravenger2709/War3_Dedicated_Public/releases/tag/v0.4.1) · [Установка без AMP](docs/standalone.md) · [Установка в AMP](docs/operator-quickstart.md).
 
-Порядок карт, автостарт, голосование и компьютеры задаются в пресетах. [Настройка карт](docs/map-presets.md).
+Порядок карт, автостарт, голосование и компьютеры задаются в пресетах. [Настройка карт](docs/map-presets.md) · [CLI синхронизации карт и горячей перезагрузки](docs/map-sync-cli.md).

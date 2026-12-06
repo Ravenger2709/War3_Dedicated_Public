@@ -173,7 +173,7 @@ class RuntimeBackend:
 
 
 class ICCupSupervisor(OperatorLogMixin,Supervisor):
-    def __init__(self,config,output=None,backend=None,*,cycle_session=None):
+    def __init__(self,config,output=None,backend=None,*,cycle_session=None,config_path=None):
         require_supported_connector(config['mode'],config.get('iccup',{}).get('adapter'))
         if 'iccup' not in config or 'gameplay' not in config:raise ValueError('PRODUCTION_CONFIG_REQUIRED')
         private_directory(config['runtime_dir'])
@@ -202,8 +202,13 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         self.cycle_failed=False;self.cycle_next_scan=0.;self.cycle_observation=None;self.cycle_session_read=None
         self.cycle_last_transition=None;self.cycle_monitor_signature=None;self.cycle_telemetry_highwater=None
         self._last_spawn_blocker=None;self._last_housekeeping=0.
+        self._config_path=Path(config_path).resolve() if config_path is not None else None
+        self._last_reload_id=None;self._last_reload_check=0.
+        self._last_reload_wait_signature=None;self._last_bad_reload_stamp=None;self._pending_reload=None
         super().__init__(config,output)
         try:
+            from .reload_control import read_last_handled_id
+            self._last_reload_id=read_last_handled_id(self.runtime)
             marker=self.runtime.parent/'engine-blocked.json'
             if marker.exists() or marker.is_symlink():
                 if private_json(marker)!={'version':1,'blocked':True}:raise ValueError('ENGINE_BLOCK_MARKER_REJECTED')
@@ -994,6 +999,234 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         self._last_spawn_blocker = None
         return True
 
+    def _is_idle_for_reload(self):
+        """Return (is_idle, details) strictly requiring 0 players and 0 active matches."""
+        with self.guard:
+            obs = dict(self.native_observation)
+            cycle_status = dict(self.cycle_status) if isinstance(self.cycle_status, dict) else {}
+        phase = obs.get('phase')
+        players = obs.get('players')
+        active_games = obs.get('active_games')
+        loading = obs.get('loading')
+        matches_v1 = obs.get('matches_v1')
+        matches_active = matches_v1.get('active_count') if isinstance(matches_v1, dict) else 0
+        cycle_active = cycle_status.get('active_matches')
+        details = {
+            'phase': phase,
+            'players': players,
+            'active_games': active_games,
+            'active_matches': cycle_active,
+            'loading': loading,
+        }
+        if (not self.alive('native') or not self.native_initialized
+                or self.cycle_control is None or self.cycle_control.catalog is None
+                or self.cycle_failed or self.stopping or not self.want_running):
+            return False, details
+        idle = (
+            phase in ('LOBBY', 'IDLE')
+            and loading is False
+            and players == 0
+            and active_games == 0
+            and matches_active == 0
+            and cycle_active == 0
+        )
+        return idle, details
+
+    def _check_reload_confirmation(self):
+        pending = self._pending_reload
+        if pending is None:
+            return
+        from .reload_control import now_iso, write_reload_status
+        if self.cycle_failed:
+            self._pending_reload = None
+            write_reload_status(self.runtime, {
+                'request_id': pending['request_id'],
+                'state': 'failed',
+                'reason': 'CYCLE_FAILED_DURING_RELOAD',
+                'map_cycle': pending['map_cycle'],
+            })
+            self.log('catalog_reload_failed', request_id=pending['request_id'], reason='CYCLE_FAILED_DURING_RELOAD')
+            return
+        if (self.alive('native') and self.native_initialized
+                and self.cycle_control is not None and self.cycle_control.catalog is not None):
+            catalog = self.cycle_control.catalog
+            self._pending_reload = None
+            write_reload_status(self.runtime, {
+                'request_id': pending['request_id'],
+                'state': 'applied',
+                'applied_at': now_iso(),
+                'map_cycle': list(self.cycle_control.state.cycle),
+                'current_preset': self.cycle_control.state.current,
+                'manifest_sha256': catalog.digest,
+                'catalog_maps': pending['catalog_maps'],
+            })
+            self.log('catalog_reload_applied', request_id=pending['request_id'],
+                     current=self.cycle_control.state.current, total=len(self.cycle_control.state.cycle))
+            return
+        if time.monotonic() - pending['started_at'] > max(30, self.config['hostbot']['startup_timeout']):
+            self._pending_reload = None
+            write_reload_status(self.runtime, {
+                'request_id': pending['request_id'],
+                'state': 'failed',
+                'reason': 'RELOAD_CONFIRMATION_TIMEOUT',
+                'map_cycle': pending['map_cycle'],
+            })
+            self.log('catalog_reload_failed', request_id=pending['request_id'], reason='RELOAD_CONFIRMATION_TIMEOUT')
+
+    def _check_catalog_reload(self):
+        if (self.cycle_session is None or self.cycle_control is None
+                or self.cycle_failed or self.stopping or not self.want_running
+                or self._pending_reload is not None):
+            return
+        now = time.monotonic()
+        if now - self._last_reload_check < 1.0:
+            return
+        self._last_reload_check = now
+        from .reload_control import (RELOAD_REQUEST_FILE, read_reload_request,
+                                     reload_gameplay_config, write_reload_status)
+        req_path = self.runtime / RELOAD_REQUEST_FILE
+        try:
+            req = read_reload_request(self.runtime)
+        except Exception as error:
+            try:
+                stamp = req_path.lstat().st_mtime_ns
+            except OSError:
+                stamp = None
+            if stamp != self._last_bad_reload_stamp:
+                self._last_bad_reload_stamp = stamp
+                write_reload_status(self.runtime, {
+                    'request_id': None,
+                    'state': 'rejected',
+                    'reason': str(error)[:120] or type(error).__name__,
+                    'error_type': type(error).__name__,
+                })
+                self.log('catalog_reload_rejected', reason=str(error)[:120])
+            return
+        if req is None or req['request_id'] == self._last_reload_id:
+            return
+        req_id = req['request_id']
+        focus_preset = req['focus_preset']
+        idle, details = self._is_idle_for_reload()
+        if not idle:
+            sig = (req_id, details['phase'], details['players'], details['active_games'], details['active_matches'], details['loading'])
+            if sig != self._last_reload_wait_signature:
+                self._last_reload_wait_signature = sig
+                write_reload_status(self.runtime, {
+                    'request_id': req_id,
+                    'state': 'waiting_idle',
+                    **details,
+                })
+                self.log('catalog_reload_waiting_idle', request_id=req_id, **details)
+            return
+        self._last_reload_wait_signature = None
+        # Preflight the new configuration and sealed map catalog BEFORE stopping native.
+        catalog_maps = []
+        try:
+            if self._config_path is not None:
+                effective_gameplay = reload_gameplay_config(self._config_path, self.config)
+            else:
+                effective_gameplay = dict(self.config['gameplay'])
+            target_cycle = list(effective_gameplay['map_cycle'])
+            if focus_preset is not None and focus_preset not in target_cycle:
+                raise ValueError('RELOAD_FOCUS_PRESET_NOT_IN_CYCLE')
+            if isinstance(self.backend, RuntimeBackend) and self.backend._auto_catalog:
+                from .preload_catalog import prepare_preload_cycle
+                from .preload_manifest import encode_startup_manifest
+                with prepare_preload_cycle(target_cycle, self.config['iccup']['native_config'],
+                                           effective_gameplay, default_map_bytes=None) as prepared:
+                    encode_startup_manifest(prepared)
+                    catalog_maps = [
+                        {'id': entry.preset_id, 'sha256': entry.map_sha256}
+                        for entry in prepared.entries
+                    ]
+            else:
+                preflight = getattr(self.backend, 'preflight_reload', None)
+                if preflight is not None:
+                    catalog_maps = list(preflight(target_cycle, effective_gameplay) or [])
+        except Exception as error:
+            self._last_reload_id = req_id
+            write_reload_status(self.runtime, {
+                'request_id': req_id,
+                'state': 'rejected',
+                'reason': str(error)[:120] or type(error).__name__,
+                'error_type': type(error).__name__,
+            })
+            self.log('catalog_reload_rejected', request_id=req_id, reason=str(error)[:120])
+            return
+        # Re-check idle right before controlled stop.
+        idle, details = self._is_idle_for_reload()
+        if not idle:
+            return
+        write_reload_status(self.runtime, {
+            'request_id': req_id,
+            'state': 'reloading',
+            'map_cycle': target_cycle,
+            'focus_preset': focus_preset,
+        })
+        self.log('catalog_reload_started', request_id=req_id, reason=req['reason'], total=len(target_cycle))
+        old_current = self.cycle_control.state.current
+        self._stop_component('native', controlled_cycle=True)
+        with self.guard:
+            self.native_initialized = False
+            self.native_observation = {}
+            self.native_observed_at = 0.
+            self.native_listener = False
+            self.last_refresh_request = 0
+        self.cycle_observation = None
+        self.cycle_session_read = None
+        self.cycle_telemetry_highwater = None
+        self.cycle_next_scan = 0.
+        self._cycle_tick()
+        if self.cycle_failed or self.cycle_control.spawn_blocker() is not None:
+            blocker = self.cycle_control.spawn_blocker() if not self.cycle_failed else 'cycle_failed'
+            self._last_reload_id = req_id
+            write_reload_status(self.runtime, {
+                'request_id': req_id,
+                'state': 'failed',
+                'reason': f'CYCLE_HANDOFF_BLOCKED:{blocker}',
+                'map_cycle': target_cycle,
+            })
+            self.log('catalog_reload_failed', request_id=req_id, reason=f'CYCLE_HANDOFF_BLOCKED:{blocker}')
+            return
+        try:
+            if focus_preset is not None:
+                desired_index = target_cycle.index(focus_preset)
+            elif old_current in target_cycle:
+                desired_index = target_cycle.index(old_current)
+            else:
+                desired_index = 0
+            if target_cycle != self.cycle_control.state.cycle:
+                self.cycle_control.state.change_cycle(target_cycle, index=desired_index)
+            elif focus_preset is not None:
+                self.cycle_control.state.set_index(desired_index)
+            self.config['gameplay'] = effective_gameplay
+            self.cycle_session = {'root': self.cycle_session['root'], 'cycle': list(target_cycle)}
+            if isinstance(self.backend, RuntimeBackend):
+                self.backend.config['gameplay'] = effective_gameplay
+                self.backend.catalog_startup = None
+            elif hasattr(self.backend, 'apply_reload'):
+                self.backend.apply_reload(target_cycle, effective_gameplay)
+            with self.guard:
+                self.retry_times['native'] = 0.
+                self.circuit_open.discard('native')
+            self._last_reload_id = req_id
+            self._pending_reload = {
+                'request_id': req_id,
+                'started_at': time.monotonic(),
+                'map_cycle': list(target_cycle),
+                'focus_preset': focus_preset,
+                'catalog_maps': catalog_maps,
+            }
+        except Exception as error:
+            self._last_reload_id = req_id
+            write_reload_status(self.runtime, {
+                'request_id': req_id,
+                'state': 'failed',
+                'reason': str(error)[:120] or type(error).__name__,
+                'error_type': type(error).__name__,
+            })
+            self.log('catalog_reload_failed', request_id=req_id, reason=str(error)[:120])
+
     def _drain_events(self, limit=64):
         try:
             first = self.events.get(timeout=.1)
@@ -1025,6 +1258,8 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
                 self.last_tick = time.monotonic()
                 now = self.last_tick
                 self._cycle_tick()
+                self._check_reload_confirmation()
+                self._check_catalog_reload()
                 if self.want_running:
                     with self.guard:
                         circuit_snapshot = list(self.circuit_open)

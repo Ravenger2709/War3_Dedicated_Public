@@ -249,16 +249,29 @@ class CycleState:
             raise ValueError('MAP_CYCLE_LOBBY_MISMATCH')
         self._save({**self.state, 'pending': None})
 
-    def change_cycle(self, cycle):
+    def change_cycle(self, cycle, *, index=0):
         """Change a validated cycle only with no unaccounted lobby start."""
         cycle = _cycle(cycle)
+        if type(index) is not int or not 0 <= index < len(cycle):
+            raise ValueError('MAP_CYCLE_INDEX_REJECTED')
         if self.state['pending'] is not None:
             raise ValueError('MAP_CYCLE_LOBBY_ALREADY_RESERVED')
-        if cycle == self.cycle:
+        if cycle == self.cycle and self.state['index'] == index:
             return False
-        self._save({**self.state, 'cycle': cycle, 'index': 0,
+        self._save({**self.state, 'cycle': cycle, 'index': index,
                     'changed_at': self.clock()})
         self.cycle = cycle
+        return True
+
+    def set_index(self, index):
+        """Move the cycle cursor when no lobby reservation is pending."""
+        if type(index) is not int or not 0 <= index < len(self.cycle):
+            raise ValueError('MAP_CYCLE_INDEX_REJECTED')
+        if self.state['pending'] is not None:
+            raise ValueError('MAP_CYCLE_LOBBY_ALREADY_RESERVED')
+        if self.state['index'] == index:
+            return False
+        self._save({**self.state, 'index': index, 'changed_at': self.clock()})
         return True
 
     def started(self, match_id, host_counter):

@@ -61,7 +61,7 @@ def main():
             return 0
         if cfg["mode"]=="iccup":
             from src.runtime.controller import ICCupSupervisor
-            supervisor=ICCupSupervisor(cfg)
+            supervisor=ICCupSupervisor(cfg,config_path=args.config)
         elif "gameplay" in cfg:
             from src.runtime.controller import OfflineProductionSupervisor
             supervisor=OfflineProductionSupervisor(cfg)
