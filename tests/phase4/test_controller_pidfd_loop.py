@@ -1,4 +1,5 @@
 """Real controller loop: observation must not reap the owned native child."""
+import errno
 import io
 import json
 import os
@@ -143,8 +144,7 @@ class ControllerPidfdLoopTests(unittest.TestCase):
         self.assertFalse(list(self.session.glob('journal-*')))
         self.assertEqual(self.s.snapshot()['cycle']['state'],'storage_error')
 
-    def test_controlled_stop_records_wait_and_handoff(self):
-        child=self.start('graceful')
+    def assert_controlled_stop_handoff(self,child):
         for _ in range(5):self.s.snapshot()
         self.s.submit('stop')
         self.wait_for(lambda:bool(list(self.session.glob('journal-*'))) or self.s.cycle_failed)
@@ -152,6 +152,29 @@ class ControllerPidfdLoopTests(unittest.TestCase):
         self.assertEqual(child.session_owner._verified_exit[1],0)
         self.assertTrue(list((self.session/'journal').glob('close-*.ack')))
         self.assertTrue(list(self.session.glob('journal-*')))
+
+    def test_controlled_stop_records_wait_and_handoff(self):
+        self.assert_controlled_stop_handoff(self.start('graceful'))
+
+    def test_enosys_uses_owned_waitid_through_attestation_and_handoff(self):
+        with patch('src.runtime.process_ownership.os.pidfd_open', side_effect=OSError(errno.ENOSYS, '')):
+            child=self.start('graceful')
+        self.assertTrue(child.session_owner.uses_waitid)
+        self.assert_controlled_stop_handoff(child)
+
+    def test_enosys_reaped_child_never_signals_numeric_group(self):
+        with patch('src.runtime.process_ownership.os.pidfd_open', side_effect=OSError(errno.ENOSYS, '')):
+            child=self.start('natural')
+        with patch.object(self.s,'_child_alive',return_value=True):
+            (self.root/'go').touch()
+            self.assertEqual(child.process.wait(timeout=5),0)
+        self.wait_for(lambda:self.s.cycle_failed)
+        with patch('src.runtime.controller.os.killpg') as kill:
+            self.s._stop_component('native')
+            kill.assert_not_called()
+        self.assertIs(self.s.children['native'],child)
+        self.assertIsNone(child.session_owner._verified_exit)
+        self.assertFalse(list(self.session.glob('journal-*')))
 
 
 if __name__=='__main__':unittest.main()

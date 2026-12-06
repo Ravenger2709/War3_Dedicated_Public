@@ -7,6 +7,7 @@ import re
 import stat
 
 from .files import atomic_text, no_symlinks, private_directory
+from .fs_primitives import strict_json_loads
 from .presets import resolve_preset
 
 PHASES={'IDLE','LOBBY','COUNTDOWN','IN_GAME'}
@@ -14,17 +15,13 @@ STATE_NUMBERS=('players','max_players','autostart_players','votes','votes_requir
 STATE_TIMES=('last_refresh_monotonic_ms','last_ack_monotonic_ms','uptime_seconds')
 
 
-def _unique_state_fields(pairs):
-    result={}
-    for key,value in pairs:
-        if key in result:raise ValueError('NATIVE_STATE_REJECTED')
-        result[key]=value
-    return result
-
-
 def native_state(line):
     if not line.startswith('[HOSTBOT_STATE] '):return None
-    obj=json.loads(line[len('[HOSTBOT_STATE] '):],object_pairs_hook=_unique_state_fields)
+    obj=strict_json_loads(
+        line[len('[HOSTBOT_STATE] '):],
+        duplicate_message='NATIVE_STATE_REJECTED',
+        constant_message='NATIVE_STATE_REJECTED',
+    )
     if not isinstance(obj,dict) or type(obj.get('version')) is not int or obj['version']!=1 or type(obj.get('phase')) is not str or obj['phase'] not in PHASES:raise ValueError('NATIVE_STATE_REJECTED')
     out={'version':1,'phase':obj['phase']}
     if 'session_generation' in obj:
@@ -136,7 +133,12 @@ def listener_owned(pid,port=6113):
         for name in ('tcp','tcp6'):
             for row in Path('/proc/net',name).read_text().splitlines()[1:]:
                 parts=row.split()
-                if parts[3]=='0A' and int(parts[1].rsplit(':',1)[1],16)==port and parts[9] in sockets:return True
+                if len(parts)>=10 and parts[3]=='0A' and ':' in parts[1]:
+                    try:
+                        if int(parts[1].rsplit(':',1)[1],16)==port and parts[9] in sockets:
+                            return True
+                    except ValueError:
+                        continue
     except OSError:pass
     return False
 
@@ -217,6 +219,9 @@ def prepare_native(config,username,publish=True, *, catalog_overrides=None, cata
             else:target.symlink_to(path)
     for name in ('sqlite','replays','logs'):private_directory(cwd/name)
     bridge=private_directory(cfg['bridge_dir'])
+    values.setdefault('bot_maxdownloaders','12')
+    values.setdefault('bot_maxdownloadspeed','8192')
+    values.setdefault('tcp_nodelay','1')
     values.update({'bnet_server':'','bot_bindaddress':'0.0.0.0','bot_hostport':'6113',
         'bot_language':'/opt/war3/share/language.cfg','bot_mapcfgpath':str(maps)+'/',
         'db_type':'sqlite3','db_sqlite3_file':str(cwd/'sqlite/ghost.dbs'),
@@ -238,6 +243,7 @@ def prepare_native(config,username,publish=True, *, catalog_overrides=None, cata
         'bot_vote_cooldown':str(game['vote_cooldown']),
         'bot_lobby_refresh_enabled':str(int(game['lobby_refresh_enabled'])),
         'bot_lobby_message_interval':str(game['lobby_message_interval']),
+        'bot_help_message_interval':str(game['help_message_interval']),
         'bot_empty_lobby_rotation_seconds':str(game['empty_lobby_rotation_minutes']*60),
         'bot_lobby_refresh_interval':str(game['lobby_refresh_interval']),'bot_lobby_refresh_mode':game['lobby_refresh_mode']})
     values.update(ai_values)

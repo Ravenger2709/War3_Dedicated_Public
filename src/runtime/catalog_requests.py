@@ -6,12 +6,15 @@ explicit: a missing state on recovery is an error, never a new queue. The caller
 must authenticate the native generation and provide the exact startup manifest.
 """
 import hashlib
+import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 from .cycle_state import CycleState
 from .files import atomic_json, private_directory, private_json, private_bytes
+from .fs_primitives import open_dir_nofollow, rename_noreplace, sync_dir
 from .preload_ipc import Request, notify_request, read_ack
 from .preload_manifest import parse_startup_manifest
 from .reservation_marker import publish as publish_reservation
@@ -37,11 +40,7 @@ class CatalogRequests:
         self.data = private_json(self.path)
         self._validate()
         # Settle a rename whose directory fsync failed in the previous owner.
-        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        sync_dir(self.path.parent)
 
     @classmethod
     def initialize(cls, path, ipc_directory, manifest, generation):
@@ -51,16 +50,36 @@ class CatalogRequests:
         Request(generation, digest, '0' * 32, 0)
         path = Path(path)
         private_directory(path.parent)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        os.close(fd)
-        # An interruption here leaves an invalid file, requiring reconciliation.
-        atomic_json(path, {'version': 1, 'generation': generation, 'digest': digest,
-                           'pending': None, 'completed': None})
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        initial = {'version': 1, 'generation': generation, 'digest': digest,
+                   'pending': None, 'completed': None}
+        payload = (json.dumps(initial, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
+        dir_fd = open_dir_nofollow(str(path.parent), error=CatalogRequestError)
+        temp = '.catalog-' + secrets.token_hex(16) + '.tmp'
+        published = False
         try:
-            os.fsync(fd)
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600, dir_fd=dir_fd)
+            try:
+                os.fchmod(fd, 0o600)
+                view = memoryview(payload)
+                while view:
+                    written = os.write(fd, view)
+                    if written <= 0:
+                        raise OSError('short catalog initialize write')
+                    view = view[written:]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            rename_noreplace(dir_fd, temp, path.name)
+            published = True
+            os.fsync(dir_fd)
         finally:
-            os.close(fd)
+            if not published:
+                try:
+                    os.unlink(temp, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+            os.close(dir_fd)
         return cls(path, ipc_directory, manifest, generation)
 
     def _validate_record(self, record, completed=False):
@@ -116,7 +135,7 @@ class CatalogRequests:
         if not isinstance(cursor, CycleState) or cursor._write_failed or cursor.cycle != self.cycle:
             raise CatalogRequestError('cursor mismatch or uncertain')
         if cursor.state['version'] == 3:
-            persisted = cursor._load_db()
+            persisted = cursor._load_db(integrity_check=False)
         else:
             # A database left by an interrupted migration must never be ignored.
             if cursor.db_path.exists() or cursor.db_path.is_symlink():
@@ -233,7 +252,11 @@ class CatalogRequests:
             raise CatalogRequestError('catalog close cannot clear another reservation')
         if active and pending is not None and not matches_pair:
             raise CatalogRequestError('catalog close conflicts with cursor reservation')
-        cursor.consume_close(event)
+        allow_unbound_idle = bool(
+            active and pending is None and candidate is not None
+            and candidate['status'] == 'staged'
+        )
+        cursor.consume_close(event, allow_unbound_idle=allow_unbound_idle)
         if active:
             self._save({**self.data, 'version': 2, 'pending': None,
                         'completed': {**record, 'counter': event['host_counter'], 'status': 'closed', 'outcome': 'closed'}})
@@ -252,9 +275,14 @@ class CatalogRequests:
             try:
                 notify_request(self.ipc_directory, request)
             except FileNotFoundError:
-                # Native may consume next.ready during the publisher's final
-                # verification. Accept only a separately verified matching ACK.
-                status = read_ack(self.ipc_directory, request)
+                # Native may unlink next.ready right before finalizing ack-<id>.ready.
+                # Re-check briefly for a matching durable ACK before failing closed.
+                for attempt in range(3):
+                    status = read_ack(self.ipc_directory, request)
+                    if status is not None:
+                        break
+                    if attempt < 2:
+                        time.sleep(0.005)
                 if status is None:
                     raise
             else:

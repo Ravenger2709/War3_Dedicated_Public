@@ -6,7 +6,6 @@ private local journal directory, which must not be replaced while in use.
 An exception after publication can leave a marker: retry with the same persisted
 reservation. Never remove a marker while that native process may still start.
 """
-import ctypes
 import errno
 import os
 import re
@@ -14,6 +13,7 @@ import secrets
 import stat
 
 from .cycle_state import CycleState
+from .fs_primitives import rename_noreplace
 from .lifecycle import _check_directory, _open_directory
 
 
@@ -26,14 +26,7 @@ def _stage(name):
 
 
 def _rename_noreplace(dir_fd, source, target):
-    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
-    if rename is None:
-        raise OSError(errno.ENOSYS, 'renameat2 unavailable')
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    if rename(dir_fd, os.fsencode(source), dir_fd, os.fsencode(target), 1):
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), target)
+    rename_noreplace(dir_fd, source, target)
 
 
 def _verify_marker(dir_fd, name, payload):

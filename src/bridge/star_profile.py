@@ -15,7 +15,7 @@ import stat
 
 from .secrets import load_credentials
 
-LAUNCHER_SHA256 = '9ce99d541aaef4cb1b2a60a0837580678f81ed0494795efc720fe84c99a6253e'
+LAUNCHER_SHA256 = '739363134a88cafc377c9b0ac22d6559a893b88c0ec33cfc9889778463d2fc5a'
 PERM = {1:1,7:6,19:10,10:0,30:13,3:14,14:2,12:7,32:11,9:12,5:17,
         24:15,2:3,20:8,11:9,6:19,8:18,0:16,13:4,28:5}
 
@@ -56,7 +56,7 @@ def encode_saved(username: str, digest: bytes) -> str:
 
 def saved_login(username: str, password: str, library: str) -> str:
     value = password.encode('utf-8')
-    if not username or not 1 <= len(value) <= 64:
+    if not username or not 1 <= len(value) <= 64 or b'\x00' in value or '\x00' in username:
         raise ValueError('STAR_CREDENTIAL_ENCODING_UNSUPPORTED')
     lib = ctypes.CDLL(library)
     lib.hashPassword.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
@@ -67,22 +67,63 @@ def saved_login(username: str, password: str, library: str) -> str:
     return encode_saved(username, digest.raw)
 
 
+def _hash_regular_file(path: Path, limit: int = 128 * 1024 * 1024) -> str:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError('STAR_LAUNCHER_VERSION_UNSUPPORTED')
+        digest = hashlib.sha256()
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError('STAR_LAUNCHER_VERSION_UNSUPPORTED')
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _read_regular_text(path: Path, limit: int = 8192) -> str:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError('STAR_DEFAULTS_INVALID')
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            part = os.read(fd, remaining)
+            if not part:
+                break
+            chunks.append(part)
+            remaining -= len(part)
+        data = b''.join(chunks)
+        if len(data) > limit:
+            raise ValueError('STAR_DEFAULTS_INVALID')
+        return data.decode('utf-8')
+    finally:
+        os.close(fd)
+
+
 def ini_string(value: str) -> str:
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r') + '"'
 
 
 def provision(secret: Path, output: Path, defaults: Path, launcher: Path,
               library: str = '/opt/war3/lib/libbncsutil.so') -> None:
-    if hashlib.sha256(launcher.read_bytes()).hexdigest() != LAUNCHER_SHA256:
+    if _hash_regular_file(launcher) != LAUNCHER_SHA256:
         raise ValueError('STAR_LAUNCHER_VERSION_UNSUPPORTED')
     info = output.lstat()
     if output.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError('STAR_PROFILE_DIRECTORY_UNSAFE')
-    if defaults.stat().st_size > 8192:
-        raise ValueError('STAR_DEFAULTS_INVALID')
     cfg = configparser.RawConfigParser()
     cfg.optionxform = str
-    cfg.read(defaults, encoding='utf-8')
+    cfg.read_string(_read_regular_text(defaults, 8192))
     keys = set(cfg['General']) if cfg.sections() == ['General'] else set()
     if not {'Connections', 'CurrConnections', 'SiteConnections'} <= keys or keys - {'Connections', 'CurrConnections', 'SiteConnections', 'UserConnections'}:
         raise ValueError('STAR_DEFAULTS_INVALID')
@@ -97,10 +138,18 @@ def provision(secret: Path, output: Path, defaults: Path, launcher: Path,
     try:
         for name, text in [('launcher.ini', launcher_config), ('iccup.ini', game_config)]:
             target = output / name
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             created.append(target)
+            os.fchmod(fd, 0o600)
             with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
                 handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+        dir_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         for target in created:
             target.unlink(missing_ok=True)

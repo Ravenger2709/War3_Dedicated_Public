@@ -13,10 +13,12 @@ import struct
 
 from .config import bounded_int, gameplay_config
 from .files import no_symlinks
+from .fs_primitives import strict_json_loads, unique_pairs_hook
 from .mpq import checked_map, extract_map, extract_map_info
 
 ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,31}')
 HASH = re.compile(r'[0-9a-f]{64}')
+_DIGITS = re.compile(r'0|[1-9][0-9]*')
 FEATURES = {'ai_start', 'computer_control'}
 AI_OFF = {'bot_lobby_ai_target': '0', 'bot_lobby_ai_supported': '0',
           'bot_lobby_ai_skill': '1', 'bot_lobby_min_humans': '2'}
@@ -47,6 +49,53 @@ def map_basename(value):
     return value
 
 
+def validate_mapcfg(raw):
+    """Validate canonical GHost++ mapcfg text for native preload manifests."""
+    if not isinstance(raw, str) or not raw or '\x00' in raw:
+        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
+    encoded = raw.encode('utf-8')
+    if len(encoded) > 8192:
+        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
+    allowed = {'map_path', 'map_localpath', 'map_speed', 'map_visibility',
+               'map_observers', 'map_flags', 'map_loadingame'}
+    allowed.update('map_slot' + str(i) for i in range(1, 13))
+    values = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition('=')
+        key, value = key.strip(), value.strip()
+        if not sep or key not in allowed or key in values or not value:
+            raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
+        values[key] = value
+    if not {'map_path', 'map_localpath'} <= values.keys():
+        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
+    map_basename(values['map_localpath'])
+    path = values['map_path']
+    components = path.split('\\')
+    if (len(path.encode('utf-8')) > 53 or len(components) < 1
+            or any(not re.fullmatch(r'[A-Za-z0-9_ ()+.-]+', part) or '..' in part
+                   or part in ('.', '..') for part in components)):
+        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
+    map_basename(components[-1])
+    def _num(val, lo, hi):
+        if not isinstance(val, str) or not _DIGITS.fullmatch(val) or not lo <= int(val) <= hi:
+            raise ValueError('PRELOAD_MANIFEST_SETTINGS_REJECTED')
+    for key, low, high in (('map_speed', 1, 3), ('map_visibility', 1, 4),
+                           ('map_observers', 1, 4), ('map_flags', 0, 31),
+                           ('map_loadingame', 0, 1)):
+        if key in values:
+            _num(values[key], low, high)
+    slots = [i for i in range(1, 13) if 'map_slot' + str(i) in values]
+    if slots != list(range(1, len(slots) + 1)):
+        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
+    for i in slots:
+        parts = values['map_slot' + str(i)].split()
+        if len(parts) != 9:
+            raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
+        for part in parts:
+            _num(part, 0, 255)
+    return encoded
+
+
 def _object(obj, allowed, required=()):
     if not isinstance(obj, dict) or set(obj) - set(allowed) or set(required) - set(obj):
         raise ValueError('PRESET_FIELDS_REJECTED')
@@ -63,13 +112,7 @@ def _number(obj, key, lo, hi):
         raise ValueError('PRESET_THRESHOLD_REJECTED')
 
 
-def _pairs(pairs):
-    obj = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError('PRESET_DUPLICATE_KEY')
-        obj[key] = value
-    return obj
+_pairs = unique_pairs_hook(message='PRESET_DUPLICATE_KEY')
 
 
 def load_presets(path):
@@ -89,8 +132,11 @@ def parse_presets(data):
     if not isinstance(data, bytes) or not 0 < len(data) <= 65536:
         raise ValueError('PRESET_FILE_REJECTED')
     try:
-        raw = json.loads(data, object_pairs_hook=_pairs,
-                         parse_constant=lambda _: (_ for _ in ()).throw(ValueError('PRESET_NUMBER_REJECTED')))
+        raw = strict_json_loads(
+            data,
+            duplicate_message='PRESET_DUPLICATE_KEY',
+            constant_message='PRESET_NUMBER_REJECTED',
+        )
     except (UnicodeError, RecursionError, json.JSONDecodeError):
         raise ValueError('PRESET_FILE_REJECTED') from None
     _object(raw, ('version', 'presets', 'capabilities'), ('version', 'presets'))
@@ -301,8 +347,14 @@ def short_title(title, wts=b''):
     if re.fullmatch(r'TRIGSTR_[0-9]+', value):
         key = int(value[8:])
         text = wts.decode('utf-8-sig', errors='strict')
-        matches = [v for n, v in re.findall(r'(?m)^\s*STRING\s+([0-9]+)\s*\{([^}]*)\}', text)
-                   if int(n) == key]
+        # World Editor may place // comment lines between STRING N and '{'.
+        matches = [
+            v for n, v in re.findall(
+                r'(?m)^\s*STRING\s+([0-9]+)(?:\s*(?://[^\r\n]*)?\r?\n)*\s*\{([^}]*)\}',
+                text,
+            )
+            if int(n) == key
+        ]
         if len(matches) != 1:
             raise ValueError('MAP_TITLE_UNRESOLVED')
         value = matches[0].strip()

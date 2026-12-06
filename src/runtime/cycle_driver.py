@@ -131,7 +131,8 @@ class CycleDriver:
                 and self.catalog.data['completed'] is not None
                 and self.catalog.data['completed']['request_id'] == record['request_id']
                 and self.catalog.data['completed'].get('outcome') == 'closed'):
-            return DriverResult('idle_rotated' if self.cursor._find_idle(self.catalog.generation,record['counter']) else 'closed', record['request_id'])
+            closed_counter = self.catalog.data['completed']['counter']
+            return DriverResult('idle_rotated' if self.cursor._find_idle(self.catalog.generation, closed_counter) else 'closed', record['request_id'])
         outcome = self._retire()
         if outcome:
             return DriverResult(outcome, record['request_id'])

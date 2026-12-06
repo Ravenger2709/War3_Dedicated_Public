@@ -22,6 +22,8 @@ STORM_REVISION = '3846f0b8e2c47320c6b499492496f3e3f2e76821'
 FILES = ['scripts/build-ghost.sh', 'scripts/ghost-check-source.py',
          'tests/offline/test_ghost_source_guard.py', 'tests/phase3/native-build.sh',
          'tests/phase3/native-driver.cpp', 'tests/phase3/native-test.py',
+         'tests/phase4/native-cgroup-v1-test.cpp',
+         'tests/phase4/native-map-download-test.py',
          'tests/phase3/native-vote-reminder-test.py',
          'tests/phase3/native-multimatch-test.py', 'tests/phase3/native-lifecycle-test.py',
          'tests/phase3/native-reservation-gate-test.py', 'tests/phase3/native-fenced-close-test.py', 'tests/phase3/native-fence-crash.c',

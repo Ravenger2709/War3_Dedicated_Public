@@ -9,10 +9,13 @@ performs no authentication retry and generates no authentication/Guard traffic.
 ## Entry point and configuration
 
 ```sh
-python3 -m src.runtime.star --config /data/state/star-worker.json
+python3 -m src.runtime.star --config /data/state/bridge/star-worker.json
 ```
 
-The controller atomically creates this exact JSON schema, version 1:
+The controller keeps the generation-specific worker config and heartbeat in the
+bridge directory. On storage with slow synchronous writes this directory can
+use a private tmpfs while the rotation state and supervisor journal remain
+persistent. The controller atomically creates this exact JSON schema, version 1:
 
 ```json
 {
@@ -23,7 +26,7 @@ The controller atomically creates this exact JSON schema, version 1:
   "game_metadata": "/vendor/game",
   "prefix": "/data/prefix",
   "session": "/data/session",
-  "status": "/data/state/star-status.json",
+  "status": "/data/state/bridge/star-status.json",
   "manifest": "/opt/war3/config/star-vendor-files.json",
   "quit_helper": "/opt/war3/bin/quit-launcher.exe",
   "relay_port": 16112,
@@ -36,7 +39,9 @@ Every key is required. Unknown or duplicate keys are rejected; booleans are
 not accepted as integers. Paths must be absolute, must not contain `..`, and
 must have no symlink components. Paths are configurable for container CI,
 without test/authentication switches. `generation` is a positive integer;
-`startup_timeout` is 1–3600 seconds and `relay_port` is 1–65535.
+`startup_timeout` is 1–3600 seconds and `relay_port` is 1–65535. Startup budgets
+above 180 seconds also extend the Wine provisioning command timeouts. The
+overall startup deadline still bounds all provisioning steps.
 
 The config must be a single-link regular file owned by the runtime UID with
 mode 0600. The existing state directory must be owned, mode 0700. Prefix and
@@ -52,7 +57,7 @@ Mount vendor/profile/redist/game metadata read-only. Both metadata files
 `war3.exe` and `game.dll` must be regular files on read-only mounts, enforced
 with `statvfs`; neither is copied or executed. The pinned manifest contains
 exactly 31 public filenames, lengths and SHA-256 values. Launcher is pinned to
-`9ce99d541aaef4cb1b2a60a0837580678f81ed0494795efc720fe84c99a6253e`.
+`739363134a88cafc377c9b0ac22d6559a893b88c0ec33cfc9889778463d2fc5a`.
 Every allowlisted input is hash-checked before copying; copied bytes are checked
 again before Wine starts. Unknown files, links, game PEs, profiles or logs in
 vendor input are rejected. Optional public `input-manifest.json` must exactly

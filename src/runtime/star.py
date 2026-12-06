@@ -19,9 +19,9 @@ import time
 from .processes import (OwnedLock, PrivateLogBudget, _stop_locked_prefix, atomic_json,
                         checked_path, private_directory, process_identity,
                         read_file, snapshot, stop_group, guard_parent)
+from src.bridge.star_profile import LAUNCHER_SHA256
 from src.bridge.star_relay import profile_username, require_loopback_profile
 
-LAUNCHER_SHA256 = '9ce99d541aaef4cb1b2a60a0837580678f81ed0494795efc720fe84c99a6253e'
 REDIST_SHA256 = 'fdd1e1f0dcae2d0aa0720895eff33b927d13076e64464bb7c7e5843b7667cd14'
 VENDOR_NAMES = frozenset((
     'Launcher.exe', 'QtWebEngineProcess.exe', 'iccwc3.icc', 'libeay32.dll',
@@ -374,9 +374,20 @@ class StarWorker:
         except Exception:
             raise StarError('PROFILE_REJECTED') from None
 
+    def bootstrap_command(self, argv, timeout, timeout_reason):
+        # Keep the normal command budgets. Operators who provision Wine on
+        # slower storage can extend them through the existing startup budget.
+        # self.check() still enforces one absolute deadline for the whole boot.
+        extra = max(0, self.config.startup_timeout - 180)
+        try:
+            return self.command(argv, timeout + extra)
+        except subprocess.TimeoutExpired:
+            raise StarError(timeout_reason) from None
+
     def setup_prefix(self):
         existing = checked_path(self.config.prefix / 'system.reg').exists()
-        if self.command(['wineboot', '--restart' if existing else '--init'], 75).returncode:
+        if self.bootstrap_command(['wineboot', '--restart' if existing else '--init'], 75,
+                                  'PREFIX_BOOT_TIMEOUT').returncode:
             raise StarError('PREFIX_BOOT_FAILED')
         registry = [
             (r'HKCU\Software\Wine\WineDbg', 'ShowCrashDialog', 'REG_DWORD', '0'),
@@ -385,7 +396,8 @@ class StarWorker:
             (r'HKCU\Software\Microsoft\Windows\Windows Error Reporting', 'Disabled', 'REG_DWORD', '1'),
             (r'HKCU\Software\Microsoft\Windows\Windows Error Reporting', 'DontShowUI', 'REG_DWORD', '1')]
         for key, name, kind, value in registry:
-            if self.command(['wine', 'reg', 'add', key, '/v', name, '/t', kind, '/d', value, '/f'], 15).returncode:
+            if self.bootstrap_command(['wine', 'reg', 'add', key, '/v', name, '/t', kind, '/d', value, '/f'],
+                                      15, 'DEBUGGER_SUPPRESSION_TIMEOUT').returncode:
                 raise StarError('DEBUGGER_SUPPRESSION_FAILED')
         marker = checked_path(self.config.prefix / '.star-vc2015.json')
         if marker.exists():
@@ -401,7 +413,8 @@ class StarWorker:
                 return
             except Exception:
                 raise StarError('VC_MARKER_REJECTED') from None
-        result = self.command(['wine', str(self.config.redist), '/install', '/quiet', '/norestart'], 120)
+        result = self.bootstrap_command(['wine', str(self.config.redist), '/install', '/quiet', '/norestart'],
+                                        120, 'VC_INSTALL_TIMEOUT')
         if result.returncode not in (0, 3010):
             raise StarError('VC_INSTALL_FAILED')
         dlls = {name: self.digest(self.config.prefix / 'drive_c/windows/system32' / name)[0] for name in VC_NAMES}
@@ -409,6 +422,9 @@ class StarWorker:
 
     def start(self):
         self.deadline = self.clock() + self.config.startup_timeout
+        # Always take a fresh process observation after any warm-restart prefix
+        # recovery so last_sample is neither None nor stale from before wineserver -k.
+        self.heartbeat(force=True, observe=True)
         self.check()
         if any(p['name'].lower() == 'launcher.exe' and p['state'] not in ('Z', 'X')
                for p in self.last_sample['processes']):
@@ -513,7 +529,7 @@ class StarWorker:
                 exit_code, reason = 0, 'SIGNAL_STOP'
             except StarError as error:
                 reason = str(error)
-            except (OSError, ValueError, subprocess.SubprocessError):
+            except Exception:
                 reason = 'WORKER_FAILED'
             finally:
                 try:

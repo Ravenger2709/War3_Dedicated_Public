@@ -210,6 +210,10 @@ of private staging files before a retry.
   validation without rewriting that file. The gameplay merge always forwards the
   global value. Runtime maps it to `bot_lobby_message_interval` outside the
   per-preset preload manifest; preset definitions gain no interval fields.
+- **Lobby / Messages → Help message interval (seconds)** sets the cadence for
+  periodic `!help` reminders in lobby and loaded match chat. The global integer
+  setting `help_message_interval` defaults to 1200 seconds (20 minutes) and
+  accepts 10–7200 seconds. Runtime maps it to `bot_help_message_interval`.
 
 The AMP JSON AutoMap and private AppSettings behavior follow the
 [official Generic module documentation](https://github.com/CubeCoders/AMP/wiki/Configuring-the-%27Generic%27-AMP-module).

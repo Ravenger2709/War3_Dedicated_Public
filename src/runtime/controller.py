@@ -42,6 +42,8 @@ class Child:
     session_reader:object=None
     session_executable:object=None
     reader_token:object=None
+    session_wait_unavailable:bool=False
+    last_native_heartbeat:float=0.0
 
 
 class RuntimeBackend:
@@ -67,13 +69,17 @@ class RuntimeBackend:
             raise ValueError('MAP_CYCLE_AUTOHOST_REQUIRED')
         for path in (Path(self.config['runtime_dir']),Path(cfg['bridge_dir']),Path(cfg['prefix']),Path(cfg['session'])):private_directory(path)
         if self._auto_catalog:
-            # Ordinary invalid map/preset edits must fail before a launch claim
-            # exists. Revalidate and seal again for the actual launch so this
-            # early check never substitutes for the final input snapshot.
+            # Fail closed on unsupported kernels or invalid map/preset/manifest
+            # definitions before any launch claim exists. Revalidate and seal
+            # again for the actual launch so this early check never substitutes
+            # for the final input snapshot.
             from .preload_catalog import prepare_preload_cycle
-            with prepare_preload_cycle(self.config['gameplay']['map_cycle'],cfg['native_config'],
-                                       self.config['gameplay'],default_map_bytes=None):
-                pass
+            from .preload_manifest import encode_startup_manifest
+            from .process_ownership import check_cycle_kernel_support
+            check_cycle_kernel_support()
+            with prepare_preload_cycle(self.config['gameplay']['map_cycle'], cfg['native_config'],
+                                       self.config['gameplay'], default_map_bytes=None) as prepared:
+                encode_startup_manifest(prepared)
         profile=Path(cfg['profile'])/'launcher.ini'
         private_bytes(profile,16384);require_loopback_profile(profile,cfg['relay_port'])
         self.account_fd=os.open(profile,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
@@ -148,16 +154,17 @@ class RuntimeBackend:
                     '--publication-interval',str(cfg['publication_interval'])]
         if name=='star':
             worker={k:cfg[k] for k in ('vendor','profile','redist','game_metadata','prefix','session','manifest','quit_helper','relay_port')}
-            worker.update(version=1,status=str(Path(self.config['runtime_dir']).parent/'star-status.json'),startup_timeout=math.ceil(cfg['auth_timeout']),generation=generation)
-            target=Path(self.config['runtime_dir']).parent/'star-worker.json';atomic_json(target,worker)
+            worker.update(version=1,status=str(bridge/'star-status.json'),startup_timeout=math.ceil(cfg['auth_timeout']),generation=generation)
+            target=bridge/'star-worker.json';atomic_json(target,worker)
             return [sys.executable,'-m','src.runtime.star','--config',str(target)]
         raise ValueError('COMPONENT_REJECTED')
 
     def cleanup_prefix(self):
         from .processes import stop_owned_prefix
-        prefix=Path(self.settings['prefix'])
-        if not any(prefix.iterdir()):return {'version':1,'cleaned':True,'reason':'EMPTY_PREFIX'}
-        return stop_owned_prefix(prefix,timeout=12)
+        prefix = Path(self.settings['prefix'])
+        if not any(p.name != '.star-worker.lock' for p in prefix.iterdir()):
+            return {'version': 1, 'cleaned': True, 'reason': 'EMPTY_PREFIX'}
+        return stop_owned_prefix(prefix, timeout=12)
 
     def listener(self,pid):return listener_owned(pid,6113)
 
@@ -194,6 +201,7 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         self.cycle_status={'state':'initializing','recovery':'unavailable'} if cycle_session is not None else None
         self.cycle_failed=False;self.cycle_next_scan=0.;self.cycle_observation=None;self.cycle_session_read=None
         self.cycle_last_transition=None;self.cycle_monitor_signature=None;self.cycle_telemetry_highwater=None
+        self._last_spawn_blocker=None;self._last_housekeeping=0.
         super().__init__(config,output)
         try:
             marker=self.runtime.parent/'engine-blocked.json'
@@ -207,69 +215,144 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
     @property
     def live(self):return self.running and time.monotonic()-self.last_tick<10
 
-    def _child_alive(self,child):
-        owner=getattr(child,'session_owner',None)
-        if owner is None:return child.process.poll() is None
+    def _child_alive(self, child, *, mutate_on_error=True):
+        owner = getattr(child, 'session_owner', None)
+        if getattr(child, 'session_wait_unavailable', False):
+            return True
+        if owner is None:
+            return child.process.poll() is None
         from .process_ownership import ProcessOwnershipError
-        try:return owner.is_running()
+        try:
+            return owner.is_running()
         except ProcessOwnershipError:
-            # An ambiguous pidfd observation must neither reap the child nor
-            # trigger a restart. Preserve the handle and block the cycle.
-            if not getattr(self,'cycle_failed',False):
+            # An ambiguous ownership observation must neither reap the child nor
+            # trigger a restart. Preserve the handle and block the cycle only
+            # from the controller thread (never from read-only HTTP snapshot()).
+            if mutate_on_error and not getattr(self, 'cycle_failed', False):
                 self._cycle_block('CYCLE_CHILD_OBSERVATION_UNAVAILABLE')
             return True
 
-    def alive(self,name):
-        child=self.children.get(name)
-        return child is not None and self._child_alive(child)
+    def alive(self, name, *, mutate_on_error=True):
+        child = self.children.get(name)
+        return child is not None and self._child_alive(child, mutate_on_error=mutate_on_error)
 
     def snapshot(self):
         with self.guard:
-            now=time.monotonic();realm=self.relay_observation;star=self.star_observation
-            star_alive=self.alive('star') and star.get('launcher_alive') is True and star.get('phase')=='RUNNING' and fresh(star,now,self.config['iccup']['metadata_ttl'],self.children['star'].started)
-            relay_alive=self.alive('relay') and bool(realm) and fresh(realm,now,self.config['iccup']['metadata_ttl'],self.children['relay'].started)
-            connected=star_alive and relay_alive and realm.get('connected') is True
-            authenticated=connected and realm.get('authenticated') is True and realm.get('expected_identity_confirmed') is True and realm.get('realm_connection_healthy') is True
-            native_alive=self.alive('native')
-            healthy_native=native_alive and self.native_initialized and now-self.native_observed_at<=self.config['iccup']['native_state_ttl']
-            accepted=bool(native_alive and authenticated and realm.get('advertisement_accepted') is True and realm.get('native_intent_seen') is True and realm.get('native_heartbeat_fresh') is True and realm.get('native_pid')==self.children['native'].process.pid)
-            accepted=accepted and realm.get('native_host_counter')==self.native_observation.get('host_counter')
-            phase=self.native_observation.get('phase','IDLE')
-            accepted=accepted and phase in ('LOBBY','COUNTDOWN')
-            ready=bool(self.want_running and not self.stopping and authenticated and healthy_native and (phase=='IN_GAME' or self.native_listener and (accepted or not self.config['gameplay']['autohost_enabled'])))
-            components={name:{'alive':self.alive(name),'pid':child.process.pid if self.alive(name) else None,'generation':child.generation,'last_exit':self.component_exits.get(name)} for name,child in self.children.items()}
-            for name in ('native','relay','star'):components.setdefault(name,{'alive':False,'pid':None,'generation':self.child_generations[name],'last_exit':self.component_exits.get(name)})
-            cycle=None
+            now = time.monotonic()
+            realm = self.relay_observation
+            star = self.star_observation
+            use_readonly = 'alive' not in self.__dict__ and type(self).alive is ICCupSupervisor.alive
+            child_alive_map = {
+                name: (
+                    self._child_alive(child, mutate_on_error=False)
+                    if use_readonly else self.alive(name)
+                )
+                for name, child in self.children.items()
+            }
+            native_alive = child_alive_map.get('native', False)
+            star_running = child_alive_map.get('star', False)
+            relay_running = child_alive_map.get('relay', False)
+            star_alive = (
+                star_running and star.get('launcher_alive') is True
+                and star.get('phase') == 'RUNNING'
+                and fresh(star, now, self.config['iccup']['metadata_ttl'], self.children['star'].started)
+            )
+            relay_alive = (
+                relay_running and bool(realm)
+                and fresh(realm, now, self.config['iccup']['metadata_ttl'], self.children['relay'].started)
+            )
+            connected = star_alive and relay_alive and realm.get('connected') is True
+            authenticated = (
+                connected and realm.get('authenticated') is True
+                and realm.get('expected_identity_confirmed') is True
+                and realm.get('realm_connection_healthy') is True
+            )
+            healthy_native = (
+                native_alive and self.native_initialized
+                and now - self.native_observed_at <= self.config['iccup']['native_state_ttl']
+            )
+            accepted = bool(
+                native_alive and authenticated
+                and realm.get('advertisement_accepted') is True
+                and realm.get('native_intent_seen') is True
+                and realm.get('native_heartbeat_fresh') is True
+                and realm.get('native_pid') == self.children['native'].process.pid
+            )
+            accepted = accepted and realm.get('native_host_counter') == self.native_observation.get('host_counter')
+            phase = self.native_observation.get('phase', 'IDLE')
+            accepted = accepted and phase in ('LOBBY', 'COUNTDOWN')
+            ready = bool(
+                self.want_running and not self.stopping and authenticated and healthy_native
+                and (phase == 'IN_GAME' or self.native_listener and (accepted or not self.config['gameplay']['autohost_enabled']))
+            )
+            components = {
+                name: {
+                    'alive': child_alive_map[name],
+                    'pid': child.process.pid if child_alive_map[name] else None,
+                    'generation': child.generation,
+                    'last_exit': self.component_exits.get(name),
+                }
+                for name, child in self.children.items()
+            }
+            for name in ('native', 'relay', 'star'):
+                components.setdefault(name, {
+                    'alive': False,
+                    'pid': None,
+                    'generation': self.child_generations[name],
+                    'last_exit': self.component_exits.get(name),
+                })
+            cycle = None
             if self.cycle_status is not None:
                 from .cycle_monitor import public
                 from .cycle_readiness import cycle_allows_ready
-                cycle=public(self.cycle_status,now,self.config['iccup']['native_state_ttl'])
-                child=self.children.get('native');session=self.cycle_session_read
-                reader=getattr(child,'session_reader',None)
-                bound=(session is not None and session[0] is child and reader is not None
-                       and reader.bound and self.cycle_control is not None
-                       and self.cycle_control.catalog is not None
-                       and reader.child is child.session_owner
-                       and reader.lease is self.cycle_control.lease)
-                record=reader._session_record if bound else None
-                generation=record.get('session_generation') if isinstance(record,dict) else None
-                ready=bool(ready and cycle_allows_ready(cycle,self.native_observation,
-                    generation=generation,failed=self.cycle_failed,
-                    listener=self.native_listener,published=accepted))
-            snapshot={'state':self.state,'reason':self.reason,'mode':'iccup','ready':ready,
-                    'pid':components['native']['pid'],'child_alive':native_alive,'iccup_authenticated':authenticated,
-                    'realm_connected':connected,'relay_healthy':relay_alive,'star_process_alive':star_alive,
-                    'native_healthy':healthy_native,'player_listener_available':self.native_listener,
-                    'lobby_publication_accepted':accepted,'components':components,
-                    'uptime_seconds':round(now-self.created_at,3),'component_restarts':dict(self.component_attempts),
-                    'restarts':sum(self.component_attempts.values()),'circuit_open':sorted(self.circuit_open),
-                    'permanent_errors':dict(self.permanent_errors),'retry_in_seconds':{k:round(max(0,t-now),3) for k,t in self.retry_times.items()},
-                    'game':dict(self.native_observation),'last_exit_code':self.last_exit_code,'last_log_time':self.last_log_time,
-                    'publication':{key:realm.get(key) for key in ('advertisements_sent','publication_acks','server_publication_status','game_queries_sent','last_positive_directory_match','exact_lookup_visible','visibility_match_age_seconds','last_ack_monotonic_seconds','refresh_requested_count','refresh_sent_count','refresh_successful_count','refresh_failed_count','last_refresh_ack_monotonic_seconds','last_refresh_result')},
-                    'game_engine_observed':self.engine_observed or star.get('game_engine_observed',False),
-                    'history':list(self.history[-20:])}
+                cycle = public(self.cycle_status, now, self.config['iccup']['native_state_ttl'])
+                child = self.children.get('native')
+                session = self.cycle_session_read
+                reader = getattr(child, 'session_reader', None)
+                bound = (
+                    session is not None and session[0] is child and reader is not None
+                    and reader.bound and self.cycle_control is not None
+                    and self.cycle_control.catalog is not None
+                    and reader.child is child.session_owner
+                    and reader.lease is self.cycle_control.lease
+                )
+                record = getattr(reader, 'session_record', getattr(reader, '_session_record', None)) if bound else None
+                generation = record.get('session_generation') if isinstance(record, dict) else None
+                ready = bool(ready and cycle_allows_ready(
+                    cycle, self.native_observation,
+                    generation=generation, failed=self.cycle_failed,
+                    listener=self.native_listener, published=accepted,
+                ))
+            snapshot = {
+                'state': self.state, 'reason': self.reason, 'mode': 'iccup', 'ready': ready,
+                'pid': components['native']['pid'], 'child_alive': native_alive,
+                'iccup_authenticated': authenticated, 'realm_connected': connected,
+                'relay_healthy': relay_alive, 'star_process_alive': star_alive,
+                'native_healthy': healthy_native, 'player_listener_available': self.native_listener,
+                'lobby_publication_accepted': accepted, 'components': components,
+                'uptime_seconds': round(now - self.created_at, 3),
+                'component_restarts': dict(self.component_attempts),
+                'restarts': sum(self.component_attempts.values()),
+                'circuit_open': sorted(self.circuit_open),
+                'permanent_errors': dict(self.permanent_errors),
+                'retry_in_seconds': {k: round(max(0, t - now), 3) for k, t in self.retry_times.items()},
+                'game': dict(self.native_observation),
+                'last_exit_code': self.last_exit_code,
+                'last_log_time': self.last_log_time,
+                'publication': {
+                    key: realm.get(key) for key in (
+                        'advertisements_sent', 'publication_acks', 'server_publication_status',
+                        'game_queries_sent', 'last_positive_directory_match', 'exact_lookup_visible',
+                        'visibility_match_age_seconds', 'last_ack_monotonic_seconds',
+                        'refresh_requested_count', 'refresh_sent_count', 'refresh_successful_count',
+                        'refresh_failed_count', 'last_refresh_ack_monotonic_seconds', 'last_refresh_result',
+                    )
+                },
+                'game_engine_observed': self.engine_observed or star.get('game_engine_observed', False),
+                'history': list(self.history[-20:]),
+            }
             if self.cycle_status is not None:
-                snapshot['cycle']=cycle
+                snapshot['cycle'] = cycle
             return snapshot
 
     def _spawn(self,name):
@@ -301,39 +384,68 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
             else:options.update(text=True,encoding='utf-8',errors='replace',bufsize=1)
             process=subprocess.Popen([sys.executable,wrapper,str(os.getpid()),*command],cwd=self.config['hostbot']['cwd'],**options)
         except BaseException:
-            if isinstance(preload,PinnedCatalog):preload.close()
+            if isinstance(preload, PinnedCatalog):
+                preload.close()
+            if session_reader and self.cycle_control is not None:
+                self.cycle_control.release_launch_ipc()
             raise
         child=Child(process,generation,started,preload=preload)
         if session_reader:
             child.reader_token=object()
             child.session_executable=os.path.realpath(command[0])
+            from .process_ownership import ChildWaitAuthorityError, OwnedChild
             try:
-                from .process_ownership import OwnedChild
-                child.session_owner=OwnedChild(process)
+                # This is our private direct Popen. The stdout thread only
+                # reads its pipe and all native waits go through session_owner.
+                child.session_owner=OwnedChild(process,exclusive_wait=True)
+            except ChildWaitAuthorityError:
+                child.session_wait_unavailable=True
+                self._cycle_block('CYCLE_CHILD_OWNERSHIP_UNAVAILABLE')
             except Exception:
                 self._cycle_block('CYCLE_CHILD_OWNERSHIP_UNAVAILABLE')
         with self.guard:self.children[name]=child
         def read():
-            stream=io.BufferedReader(process.stdout) if session_reader else process.stdout
+            stream = io.BufferedReader(process.stdout) if session_reader else process.stdout
             try:
-                while raw:=stream.readline(65537):
-                    read_at=time.monotonic()
-                    line=raw.decode('utf-8','replace') if session_reader else raw
-                    if name=='native':
-                        self.last_log_time=datetime.now(timezone.utc).isoformat();self.log('hostbot',message=sanitize(line))
+                while raw := stream.readline(65537):
+                    read_at = time.monotonic()
+                    line = raw.decode('utf-8', 'replace') if session_reader else raw
+                    if name == 'native':
+                        # Keep the pipe watchdog independent of catalog/journal
+                        # I/O in the controller. These samples do not grant
+                        # freshness to the lobby or to a cycle decision.
+                        if (self.children.get(name) is child and len(line) <= 4097
+                                and line.startswith('[HOSTBOT_STATE] ') and line.endswith('\n')):
+                            try:
+                                native_state(line)
+                            except ValueError:
+                                pass
+                            else:
+                                child.last_native_heartbeat = read_at
+                        self.last_log_time = datetime.now(timezone.utc).isoformat()
+                        try:
+                            self.log('hostbot', message=sanitize(line))
+                        except OSError:
+                            pass
                     else:
                         # Workers emit fixed diagnostics only; original vendor
                         # stdout/trace must never be inherited by this pipe.
-                        if len(line)<4096 and line.startswith('{'):
+                        if len(line) < 4096 and line.startswith('{'):
                             try:
-                                obj=json.loads(line)
-                                event=obj.get('event')
-                                if isinstance(event,str) and event.isascii() and event.replace('_','').isalnum():self.log('component_event',component=name,worker_event=event[:64])
-                            except (ValueError,AttributeError):pass
+                                obj = json.loads(line)
+                                event = obj.get('event')
+                                if isinstance(event, str) and event.isascii() and event.replace('_', '').isalnum():
+                                    self.log('component_event', component=name, worker_event=event[:64])
+                            except (OSError, ValueError, AttributeError):
+                                pass
                     while self.running and self.children.get(name) is child:
-                        try:self.events.put(('component_line',name,generation,line,child,child.reader_token,raw if session_reader else None,read_at),timeout=.1);break
-                        except queue.Full:pass
-            finally:stream.close()
+                        try:
+                            self.events.put(('component_line', name, generation, line, child, child.reader_token, raw if session_reader else None, read_at), timeout=.1)
+                            break
+                        except queue.Full:
+                            pass
+            finally:
+                stream.close()
         child.reader=threading.Thread(target=read,name=name+'-stdout',daemon=True);child.reader.start()
         self.log('component_started',component=name,pid=process.pid,generation=generation)
         return child
@@ -342,74 +454,126 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         with self.guard:child=self.children.pop(name,None)
         if child is None:return
         process=child.process
+        from .process_ownership import ChildWaitAuthorityError, ProcessOwnershipError
+        owner=child.session_owner
+        def signal_group(sig):
+            if child.session_wait_unavailable:
+                raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE')
+            if owner is not None and owner.uses_waitid:
+                owner.signal_owned_group(sig)
+            else:
+                try:os.killpg(process.pid,sig)
+                except ProcessLookupError:pass
         try:
             if (name=='native' and controlled_cycle and child.session_reader is not None
                     and self.cycle_control is not None):
                 try:self.cycle_control.prepare_controlled_stop(child.session_owner)
                 except Exception:self._cycle_block('CYCLE_CONTROLLED_STOP_UNVERIFIED')
-            try:os.killpg(process.pid,signal.SIGTERM)
-            except ProcessLookupError:pass
+            signal_group(signal.SIGTERM)
             timeout=max(35,self.config['hostbot']['stop_timeout']) if name=='star' else min(8,self.config['hostbot']['stop_timeout']) if name=='relay' else self.config['hostbot']['stop_timeout']
             def wait_child(seconds):
-                if child.session_owner is not None:
-                    from .process_ownership import ProcessOwnershipError
-                    try:return child.session_owner.wait(timeout=seconds)
+                if owner is not None:
+                    try:return owner.wait(timeout=seconds)
                     except TimeoutError:raise subprocess.TimeoutExpired(process.args,seconds) from None
+                    except ChildWaitAuthorityError:raise
                     except ProcessOwnershipError:pass  # A competing reaper does not prove this exit.
                 return process.wait(timeout=seconds)
             try:wait_child(timeout)
             except subprocess.TimeoutExpired:
                 if name=='native':
-                    try:os.killpg(process.pid,signal.SIGTERM)
-                    except ProcessLookupError:pass
+                    signal_group(signal.SIGTERM)
                     try:wait_child(5)
                     except subprocess.TimeoutExpired:pass
                 if self._child_alive(child):
-                    self.log('forced_stop',component=name,pid=process.pid)
-                    try:os.killpg(process.pid,signal.SIGKILL)
-                    except ProcessLookupError:pass
-                    wait_child(5)
-            self.component_exits[name]=process.returncode
-            if name=='native':self.last_exit_code=process.returncode
-            if child.reader:child.reader.join(timeout=2)
-            if name=='native' and child.session_reader is not None and self.cycle_control is not None:
-                try:self.cycle_control.note_native_exit(child.session_owner)
-                except Exception:self._cycle_block('CYCLE_EXIT_NOT_VERIFIED')
-            self.log('component_stopped',component=name,exit_code=process.returncode)
+                    self.log('forced_stop', component=name, pid=process.pid)
+                    signal_group(signal.SIGKILL)
+                    try:
+                        wait_child(5)
+                    except subprocess.TimeoutExpired:
+                        pass
+            with self.guard:
+                self.component_exits[name] = process.returncode
+                if name == 'native':
+                    self.last_exit_code = process.returncode
+            if child.reader:
+                child.reader.join(timeout=2)
+            if name == 'native' and child.session_reader is not None and self.cycle_control is not None:
+                try:
+                    self.cycle_control.note_native_exit(child.session_owner)
+                except Exception:
+                    self._cycle_block('CYCLE_EXIT_NOT_VERIFIED')
+            self.log('component_stopped', component=name, exit_code=process.returncode)
+        except ChildWaitAuthorityError:
+            if not self.cycle_failed:
+                self._cycle_block('CYCLE_CHILD_OWNERSHIP_UNAVAILABLE')
         finally:
             if self._child_alive(child) and (child.preload is not None or child.session_owner is not None
-                                           or (name=='native' and getattr(self,'cycle_session',None) is not None)):
-                with self.guard:self.children[name]=child
-            else:
-                if child.preload is not None:child.preload.close()
-                if child.session_reader:child.session_reader.close()
-                if child.session_owner:child.session_owner.close()
+                                           or (name == 'native' and getattr(self, 'cycle_session', None) is not None)):
+                with self.guard:
+                    self.children[name] = child
+            elif not self._child_alive(child):
+                if child.preload is not None:
+                    child.preload.close()
+                if child.session_reader:
+                    child.session_reader.close()
+                if child.session_owner:
+                    child.session_owner.close()
 
     def _stop_realm(self):
-        self.relay_observation={};self.star_observation={};self._publish_feedback(force=True)
-        self._stop_component('relay');self._stop_component('star')
-        try:clean=self.backend.cleanup_prefix().get('cleaned') is True
-        except Exception:clean=False
+        with self.guard:
+            self.relay_observation = {}
+            self.star_observation = {}
+        self._publish_feedback(force=True)
+        self._stop_component('relay')
+        self._stop_component('star')
+        try:
+            clean = self.backend.cleanup_prefix().get('cleaned') is True
+        except Exception:
+            clean = False
         if not clean:
-            self.log('prefix_cleanup_failed');self.permanent_errors['realm']='PREFIX_CLEANUP_FAILED';self.circuit_open.add('realm')
-        self.realm_started=None;self.realm_connected_at=None;self.realm_lost_at=None
+            self.log('prefix_cleanup_failed')
+            with self.guard:
+                self.permanent_errors['realm'] = 'PREFIX_CLEANUP_FAILED'
+                self.circuit_open.add('realm')
+        self.realm_started = None
+        self.realm_connected_at = None
+        self.realm_lost_at = None
         return clean
 
-    def _schedule(self,kind,reason):
-        attempts=self.component_attempts[kind];recovery=self.config['recovery']
-        if attempts>=recovery['max_restarts'] or not self.config['gameplay']['reconnect_enabled'] and kind=='realm':
-            self.circuit_open.add(kind);self.retry_times[kind]=time.monotonic()+self.config['iccup']['circuit_cooldown'];self.transition('ERROR',reason+':restart_budget_exhausted');return
-        delay=min(recovery['backoff_initial']*2**min(attempts,20),recovery['backoff_max'])
-        self.component_attempts[kind]+=1;self.retry_times[kind]=time.monotonic()+delay
-        self.transition('RECONNECTING',reason);self.log('retry_scheduled',component=kind,attempt=attempts+1,delay_seconds=delay)
+    def _schedule(self, kind, reason):
+        recovery = self.config['recovery']
+        with self.guard:
+            attempts = self.component_attempts[kind]
+            if attempts >= recovery['max_restarts'] or (not self.config['gameplay']['reconnect_enabled'] and kind == 'realm'):
+                self.circuit_open.add(kind)
+                self.retry_times[kind] = time.monotonic() + self.config['iccup']['circuit_cooldown']
+                exhausted = True
+            else:
+                delay = min(recovery['backoff_initial'] * 2 ** min(attempts, 20), recovery['backoff_max'])
+                self.component_attempts[kind] += 1
+                self.retry_times[kind] = time.monotonic() + delay
+                exhausted = False
+        if exhausted:
+            self.transition('ERROR', reason + ':restart_budget_exhausted')
+            return
+        self.transition('RECONNECTING', reason)
+        self.log('retry_scheduled', component=kind, attempt=attempts + 1, delay_seconds=delay)
 
-    def _failure(self,kind,reason):
-        if self.stopping:return
-        clean=self._stop_realm()
-        if kind=='native':
-            self._stop_component('native');self.native_initialized=False;self.native_observation={};self.native_observed_at=0;self.native_listener=False
-        if clean:self._schedule(kind,reason)
-        else:self.transition('ERROR','PREFIX_CLEANUP_FAILED')
+    def _failure(self, kind, reason):
+        if self.stopping:
+            return
+        clean = self._stop_realm()
+        if kind == 'native':
+            self._stop_component('native')
+            with self.guard:
+                self.native_initialized = False
+                self.native_observation = {}
+                self.native_observed_at = 0
+                self.native_listener = False
+        if clean:
+            self._schedule(kind, reason)
+        else:
+            self.transition('ERROR', 'PREFIX_CLEANUP_FAILED')
 
     def _feedback(self,force=False):
         now=time.monotonic()
@@ -491,7 +655,7 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
             except (OSError,ValueError):pass
         if star_child is not None:
             try:
-                obj=private_json(Path(self.config['runtime_dir']).parent/'star-status.json')
+                obj=private_json(bridge/'star-status.json')
                 now=time.monotonic()
                 # A terminal safety report must outlive the readiness TTL:
                 # shutdown can take longer than three seconds. It still has
@@ -529,7 +693,9 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         try:
             event=native_state(line)
             if event is not None:
-                self.native_observation=event;self.native_observed_at=time.monotonic()
+                with self.guard:
+                    self.native_observation = event
+                    self.native_observed_at = time.monotonic()
                 if self.cycle_session is not None and source is child and token is child.reader_token:
                     self.cycle_observation=None
                     try:
@@ -555,44 +721,94 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         except (ValueError,KeyError,TypeError,OSError):self.log('native_metadata_rejected');return
         lifecycle=classify(line)
         if lifecycle=='fatal':self._failure('native','native_initialization_or_listener_failed')
-        elif lifecycle=='initialized':self.native_initialized=True
+        elif lifecycle=='initialized':
+            with self.guard:
+                self.native_initialized = True
 
     def _state(self):
-        s=self.snapshot();phase=s['game'].get('phase','IDLE')
-        if self.circuit_open:state,reason='ERROR','component_restart_budget_exhausted'
+        s = self.snapshot()
+        phase = s['game'].get('phase', 'IDLE')
+        if s['circuit_open']:
+            perm_reason = next(iter(s['permanent_errors'].values()), None)
+            state, reason = 'ERROR', perm_reason or 'component_restart_budget_exhausted'
         elif self.cycle_status is not None and not self.alive('native'):
-            state,reason='ERROR','cycle_'+self.cycle_status['state']
-        elif not self.alive('native'):state,reason='RECONNECTING','waiting_native_restart'
-        elif not self.native_initialized:state,reason='STARTING','waiting_native_initialization'
-        elif not self.alive('relay') or not self.alive('star'):state,reason='RECONNECTING','waiting_realm_restart'
-        elif not s['star_process_alive']:state,reason='STARTING','starting_original_star'
-        elif not s['iccup_authenticated']:state,reason='AUTHENTICATING','waiting_real_star_authentication'
-        elif not s['native_healthy']:state,reason='CONNECTED','waiting_native_lifecycle'
-        elif (self.cycle_status is not None and s.get('cycle',{}).get('state')=='capacity_full'
-              and s['iccup_authenticated'] and s['native_healthy']):state,reason='IN_GAME','cycle_capacity_full'
-        elif phase=='IN_GAME':state,reason='IN_GAME','native_game_active'
-        elif phase=='COUNTDOWN' and s['ready']:state,reason='COUNTDOWN','native_countdown_active'
-        elif s['ready']:state,reason='LOBBY' if phase=='LOBBY' else 'CONNECTED','native_lobby_published' if phase=='LOBBY' else 'realm_ready_native_idle'
-        else:state,reason='PUBLISHING','waiting_current_lobby_ack'
-        if state!=self.state or reason!=self.reason:self.transition(state,reason)
+            state, reason = 'ERROR', 'cycle_' + self.cycle_status['state']
+        elif not self.alive('native'):
+            state, reason = 'RECONNECTING', 'waiting_native_restart'
+        elif not self.native_initialized:
+            state, reason = 'STARTING', 'waiting_native_initialization'
+        elif not self.alive('relay') or not self.alive('star'):
+            state, reason = 'RECONNECTING', 'waiting_realm_restart'
+        elif not s['star_process_alive']:
+            state, reason = 'STARTING', 'starting_original_star'
+        elif not s['iccup_authenticated']:
+            state, reason = 'AUTHENTICATING', 'waiting_real_star_authentication'
+        elif not s['native_healthy']:
+            state, reason = 'CONNECTED', 'waiting_native_lifecycle'
+        elif (self.cycle_status is not None and s.get('cycle', {}).get('state') == 'capacity_full'
+              and s['iccup_authenticated'] and s['native_healthy']):
+            state, reason = 'IN_GAME', 'cycle_capacity_full'
+        elif phase == 'IN_GAME':
+            state, reason = 'IN_GAME', 'native_game_active'
+        elif phase == 'COUNTDOWN' and s['ready']:
+            state, reason = 'COUNTDOWN', 'native_countdown_active'
+        elif s['ready']:
+            state, reason = (
+                ('LOBBY', 'native_lobby_published')
+                if phase == 'LOBBY'
+                else ('CONNECTED', 'realm_ready_native_idle')
+            )
+        else:
+            state, reason = 'PUBLISHING', 'waiting_current_lobby_ack'
+        if state != self.state or reason != self.reason:
+            self.transition(state, reason)
 
-    def _command(self,command):
-        if command in ('stop','restart','quit'):
-            self.want_running=False;self.stopping=True;self.transition('STOPPING','operator_'+command);self._publish_feedback(force=True)
-            self._stop_component('native',controlled_cycle=True);self.native_initialized=False;self.native_observation={};self.native_listener=False
-            time.sleep(.3);self._stop_realm();self.transition('STOPPED','operator_'+command);self.stopping=False
-        if command in ('start','restart'):
-            if self.engine_observed:return
-            try:clean=self.backend.cleanup_prefix().get('cleaned') is True
-            except Exception:clean=False
-            if not clean:self.transition('ERROR','PREFIX_CLEANUP_FAILED');return
-            self.permanent_errors.clear();self.want_running=True;self.circuit_open.clear();self.component_attempts={'native':0,'realm':0};self.retry_times={'native':0.,'realm':0.}
-        if command=='quit':self.running=False
+    def _command(self, command):
+        if command in ('stop', 'restart', 'quit'):
+            with self.guard:
+                self.want_running = False
+                self.stopping = True
+            self.transition('STOPPING', 'operator_' + command)
+            self._publish_feedback(force=True)
+            self._stop_component('native', controlled_cycle=True)
+            with self.guard:
+                self.native_initialized = False
+                self.native_observation = {}
+                self.native_listener = False
+            self.cycle_next_scan = 0.
+            self._cycle_tick()
+            time.sleep(.3)
+            self._stop_realm()
+            self.transition('STOPPED', 'operator_' + command)
+            with self.guard:
+                self.stopping = False
+        if command in ('start', 'restart'):
+            if self.engine_observed:
+                return
+            try:
+                clean = self.backend.cleanup_prefix().get('cleaned') is True
+            except Exception:
+                clean = False
+            if not clean:
+                self.transition('ERROR', 'PREFIX_CLEANUP_FAILED')
+                return
+            with self.guard:
+                self.permanent_errors.clear()
+                self.want_running = True
+                self.circuit_open.clear()
+                self.component_attempts = {'native': 0, 'realm': 0}
+                self.retry_times = {'native': 0., 'realm': 0.}
+        if command == 'quit':
+            self.running = False
 
-    def _cycle_block(self,reason):
-        self.cycle_failed=True
-        with self.guard:self.cycle_status={'state':'storage_error','recovery':'unavailable'}
-        self.log('cycle_control_blocked',reason=reason)
+    def _cycle_block(self, reason, *, detail=None):
+        self.cycle_failed = True
+        with self.guard:
+            self.cycle_status = {'state': 'storage_error', 'recovery': 'unavailable'}
+        fields = {'reason': reason}
+        if detail:
+            fields['detail'] = detail
+        self.log('cycle_control_blocked', **fields)
 
     def _cycle_initialize(self):
         if self.cycle_session is None:return
@@ -718,10 +934,13 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
                          capacity_full=status['state']=='capacity_full')
         except Exception as error:
             # Never stop existing native games for an uncertain journal/cursor.
-            group_errors={'CYCLE_WRITER_SCOPE_UNPROVEN','CYCLE_PROCESS_GROUP_UNVERIFIED',
-                          'CYCLE_PROCESS_GROUP_NOT_EMPTY'}
-            reason=str(error) if isinstance(error,ValueError) and str(error) in group_errors else 'CYCLE_JOURNAL_UNCERTAIN'
-            self._cycle_block(reason)
+            group_errors = {
+                'CYCLE_WRITER_SCOPE_UNPROVEN',
+                'CYCLE_PROCESS_GROUP_UNVERIFIED',
+                'CYCLE_PROCESS_GROUP_NOT_EMPTY',
+            }
+            reason = str(error) if isinstance(error, ValueError) and str(error) in group_errors else 'CYCLE_JOURNAL_UNCERTAIN'
+            self._cycle_block(reason, detail=f'{type(error).__name__}: {str(error)[:120]}')
 
     def _cycle_current_observation(self, *, allow_full=False, monitoring=False):
         control=self.cycle_control
@@ -752,83 +971,201 @@ class ICCupSupervisor(OperatorLogMixin,Supervisor):
         return candidate
 
     def _cycle_permits_native_spawn(self):
-        if self.cycle_session is None:return True
-        control=getattr(self,'cycle_control',None)
-        if (getattr(self,'cycle_failed',True) or control is None or not getattr(self,'prepared',False)
-                or not isinstance(self.backend,RuntimeBackend) or not self.backend._auto_catalog
-                or self.cycle_session['cycle'] != self.config['gameplay']['map_cycle']
-                or control.state.state['pending'] is not None or control.catalog is not None
-                or control.driver is not None or control._ipc_fd is not None):
+        if self.cycle_session is None:
+            return True
+        control = getattr(self, 'cycle_control', None)
+        blocker = None
+        if (getattr(self, 'cycle_failed', True) or control is None or not getattr(self, 'prepared', False)
+                or not isinstance(self.backend, RuntimeBackend) or not self.backend._auto_catalog
+                or self.cycle_session['cycle'] != self.config['gameplay']['map_cycle']):
+            blocker = 'cycle_not_ready'
+        elif control.catalog is not None or control.driver is not None:
+            blocker = 'catalog_active'
+        else:
+            blocker = control.spawn_blocker()
+        if blocker is not None:
+            if getattr(self, '_last_spawn_blocker', None) != blocker:
+                self._last_spawn_blocker = blocker
+                try:
+                    self.log('cycle_spawn_blocked', blocker=blocker)
+                except Exception:
+                    pass
             return False
+        self._last_spawn_blocker = None
+        return True
+
+    def _drain_events(self, limit=64):
         try:
-            control.lease.check()
-            if os.listdir(control.lease.journal_fd):return False
-            claim='native-launch-'+control.lease.journal.name+'.json'
-            try:os.stat(claim,dir_fd=control.lease.fd,follow_symlinks=False)
-            except FileNotFoundError:return True
+            first = self.events.get(timeout=.1)
+        except queue.Empty:
             return False
-        except (OSError,ValueError,RuntimeError):return False
+        batch = [first]
+        while len(batch) < limit:
+            try:
+                batch.append(self.events.get_nowait())
+            except queue.Empty:
+                break
+        had_command = False
+        for event in batch:
+            if event[0] == 'command':
+                had_command = True
+                self._command(event[1])
+            elif event[0] == 'component_line' and event[1] == 'native':
+                self._native_line(event[2], event[3], *event[4:])
+        return had_command
 
     def run(self):
-        self.transition('ERROR' if self.engine_observed else 'STARTING','GAME_ENGINE_FORBIDDEN' if self.engine_observed else 'starting_production_components')
+        self.transition(
+            'ERROR' if self.engine_observed else 'STARTING',
+            'GAME_ENGINE_FORBIDDEN' if self.engine_observed else 'starting_production_components',
+        )
         try:
             self._cycle_initialize()
             while self.running:
-                self.last_tick=time.monotonic();now=self.last_tick
+                self.last_tick = time.monotonic()
+                now = self.last_tick
                 self._cycle_tick()
                 if self.want_running:
-                    for kind in list(self.circuit_open):
-                        if kind not in self.permanent_errors and now>=self.retry_times[kind] and self.config['gameplay']['reconnect_enabled']:
-                            self.circuit_open.remove(kind);self.component_attempts[kind]=max(0,self.config['recovery']['max_restarts']-1);self.log('circuit_half_open',component=kind)
-                    if self._cycle_permits_native_spawn() and not self.alive('native') and 'native' not in self.children and 'native' not in self.circuit_open and now>=self.retry_times['native']:
-                        try:self._spawn('native');self.native_initialized=False;self.native_observed_at=0;self.last_refresh_request=0
-                        except Exception:self._failure('native','native_launch_failed')
-                    if self.alive('native') and self.native_initialized and 'relay' not in self.children and 'star' not in self.children and 'realm' not in self.circuit_open and now>=self.retry_times['realm']:
+                    with self.guard:
+                        circuit_snapshot = list(self.circuit_open)
+                    for kind in circuit_snapshot:
+                        reconnect_ok = kind != 'realm' or self.config['gameplay']['reconnect_enabled']
+                        if kind not in self.permanent_errors and now >= self.retry_times[kind] and reconnect_ok:
+                            with self.guard:
+                                self.circuit_open.discard(kind)
+                                self.component_attempts[kind] = self.config['recovery']['max_restarts']
+                                self.retry_times[kind] = 0.
+                            self.log('circuit_half_open', component=kind)
+                    if (self._cycle_permits_native_spawn() and not self.alive('native')
+                            and 'native' not in self.children and 'native' not in self.circuit_open
+                            and now >= self.retry_times['native']):
                         try:
-                            self._spawn('relay');self._spawn('star');self.realm_started=time.monotonic();self.realm_connected_at=None
-                        except Exception:self._failure('realm','realm_component_launch_failed')
-                try:
-                    event=self.events.get(timeout=.1)
-                    if event[0]=='command':self._command(event[1])
-                    elif event[0]=='component_line' and event[1]=='native':self._native_line(event[2],event[3],*event[4:])
-                except queue.Empty:pass
-                if not self.want_running:continue
-                self._metadata();self._publish_feedback()
-                if self.star_observation.get('game_engine_observed') is True:
-                    atomic_json(self.runtime.parent/'engine-blocked.json',{'version':1,'blocked':True})
-                    self.engine_observed=True;self.permanent_errors['engine']='GAME_ENGINE_FORBIDDEN';self.want_running=False;self.transition('ERROR','GAME_ENGINE_FORBIDDEN');break
-                if any(type(self.relay_observation.get(key)) is int and self.relay_observation[key]!=0 for key in ('server_logon_status','server_proof_status')):
-                    self.permanent_errors['realm']='AUTHENTICATION_REJECTED';self._stop_realm();self.circuit_open.add('realm');self.transition('ERROR','AUTHENTICATION_REJECTED');self._save();continue
-                dead=next((name for name,child in self.children.items() if not self._child_alive(child)),None)
-                if dead:
-                    self._failure('native' if dead=='native' else 'realm',dead+'_exited');continue
-                now=time.monotonic();status=self.snapshot();cfg=self.config['iccup']
-                native=self.children.get('native')
-                if native and not self.native_initialized and now-native.started>self.config['hostbot']['startup_timeout']:
-                    self._failure('native','native_startup_timeout');continue
-                if self.native_initialized and native and now-(self.native_observed_at or native.started)>cfg['native_state_ttl']:
-                    self._failure('native','native_heartbeat_expired');continue
-                if self.realm_started is not None:
-                    if status['iccup_authenticated']:
-                        if self.realm_connected_at is None:self.realm_connected_at=now
-                        self.realm_lost_at=None;self.ever_connected=True
-                        if now-self.realm_connected_at>self.config['recovery']['stable_seconds']:self.component_attempts['realm']=0
-                    elif self.realm_connected_at is not None:
-                        if self.realm_lost_at is None:self.realm_lost_at=now
-                        if now-self.realm_lost_at>cfg['disconnect_grace']:self._failure('realm','realm_session_lost');continue
-                    elif now-self.realm_started>cfg['auth_timeout']:self._failure('realm','authentication_timeout');continue
-                if native and now-native.started>self.config['recovery']['stable_seconds']:self.component_attempts['native']=0
-                self._state();self._save()
+                            self._spawn('native')
+                            with self.guard:
+                                self.native_initialized = False
+                                self.native_observed_at = 0
+                                self.last_refresh_request = 0
+                        except Exception:
+                            self._failure('native', 'native_launch_failed')
+                    if (self.alive('native') and self.native_initialized
+                            and 'relay' not in self.children and 'star' not in self.children
+                            and 'realm' not in self.circuit_open and now >= self.retry_times['realm']):
+                        try:
+                            self._spawn('relay')
+                            self._spawn('star')
+                            self.realm_started = time.monotonic()
+                            self.realm_connected_at = None
+                        except Exception:
+                            self._failure('realm', 'realm_component_launch_failed')
+                had_command = self._drain_events()
+                if not self.want_running:
+                    continue
+                now = time.monotonic()
+                if had_command or now - self._last_housekeeping >= .08:
+                    self._last_housekeeping = now
+                    self._metadata()
+                    self._publish_feedback()
+                    if self.star_observation.get('game_engine_observed') is True:
+                        with self.guard:
+                            self.engine_observed = True
+                            self.permanent_errors['engine'] = 'GAME_ENGINE_FORBIDDEN'
+                            self.want_running = False
+                        atomic_json(self.runtime.parent / 'engine-blocked.json', {'version': 1, 'blocked': True}, sync_parent=True)
+                        self.transition('ERROR', 'GAME_ENGINE_FORBIDDEN')
+                        break
+                    if any(type(self.relay_observation.get(key)) is int and self.relay_observation[key] != 0
+                           for key in ('server_logon_status', 'server_proof_status')):
+                        with self.guard:
+                            self.permanent_errors['realm'] = 'AUTHENTICATION_REJECTED'
+                            self.circuit_open.add('realm')
+                        self._stop_realm()
+                        self.transition('ERROR', 'AUTHENTICATION_REJECTED')
+                        self._save()
+                        continue
+                    dead = next((name for name, child in list(self.children.items()) if not self._child_alive(child)), None)
+                    if dead:
+                        self._failure('native' if dead == 'native' else 'realm', dead + '_exited')
+                        continue
+                    now = time.monotonic()
+                    status = self.snapshot()
+                    cfg = self.config['iccup']
+                    native = self.children.get('native')
+                    if native and not self.native_initialized and now - native.started > self.config['hostbot']['startup_timeout']:
+                        self._failure('native', 'native_startup_timeout')
+                        continue
+                    if self.native_initialized and native:
+                        last_heartbeat = max(native.started, native.last_native_heartbeat, self.native_observed_at)
+                        if now - last_heartbeat > cfg['native_state_ttl']:
+                            self._failure('native', 'native_heartbeat_expired')
+                            continue
+                    if self.realm_started is not None:
+                        if status['iccup_authenticated']:
+                            if self.realm_connected_at is None:
+                                self.realm_connected_at = now
+                            self.realm_lost_at = None
+                            self.ever_connected = True
+                            if now - self.realm_connected_at > self.config['recovery']['stable_seconds']:
+                                with self.guard:
+                                    self.component_attempts['realm'] = 0
+                        elif self.realm_connected_at is not None:
+                            if self.realm_lost_at is None:
+                                self.realm_lost_at = now
+                            if now - self.realm_lost_at > cfg['disconnect_grace']:
+                                self._failure('realm', 'realm_session_lost')
+                                continue
+                        elif now - self.realm_started > cfg['auth_timeout']:
+                            self._failure('realm', 'authentication_timeout')
+                            continue
+                    if native and now - native.started > self.config['recovery']['stable_seconds']:
+                        with self.guard:
+                            self.component_attempts['native'] = 0
+                    self._state()
+                    self._save()
         except Exception:
-            self.permanent_errors['supervisor']='RUNTIME_CONTROL_FAILED'
-            self.log('runtime_control_failed');self.transition('ERROR','RUNTIME_CONTROL_FAILED')
+            with self.guard:
+                self.permanent_errors['supervisor'] = 'RUNTIME_CONTROL_FAILED'
+            try:
+                self.log('runtime_control_failed')
+                self.transition('ERROR', 'RUNTIME_CONTROL_FAILED')
+            except Exception:
+                pass
         finally:
-            self.want_running=False;self.stopping=True;self.transition('STOPPING','supervisor_shutdown')
-            self._stop_component('native',controlled_cycle=True);self.native_listener=False;self.native_initialized=False;self.native_observation={}
-            self.cycle_next_scan=0.;self._cycle_tick()
-            time.sleep(.3);self._stop_realm();self.backend.close();self.transition('STOPPED','supervisor_shutdown')
-            if self.cycle_control is not None:self.cycle_control.close()
-            self.running=False;self.lockfile.close()
+            with self.guard:
+                self.want_running = False
+                self.stopping = True
+            for step in (
+                lambda: self.transition('STOPPING', 'supervisor_shutdown'),
+                lambda: self._stop_component('native', controlled_cycle=True),
+            ):
+                try:
+                    step()
+                except Exception:
+                    pass
+            with self.guard:
+                self.native_listener = False
+                self.native_initialized = False
+                self.native_observation = {}
+            try:
+                self.cycle_next_scan = 0.
+                self._cycle_tick()
+            except Exception:
+                pass
+            time.sleep(.3)
+            for cleanup in (
+                self._stop_realm,
+                self.backend.close,
+                lambda: self.transition('STOPPED', 'supervisor_shutdown'),
+                lambda: self.cycle_control.close() if self.cycle_control is not None else None,
+            ):
+                try:
+                    cleanup()
+                except Exception:
+                    pass
+            self.running = False
+            try:
+                self.lockfile.close()
+            except Exception:
+                pass
 
 
 class OfflineProductionSupervisor(OperatorLogMixin,Supervisor):
@@ -846,22 +1183,30 @@ class OfflineProductionSupervisor(OperatorLogMixin,Supervisor):
         except Exception:self.lockfile.close();raise
 
     def snapshot(self):
-        out=super().snapshot();out['game']=dict(self.native_observation)
-        if self.native_observation.get('phase')=='COUNTDOWN':out['ready']=out['child_alive']
-        return out
+        with self.guard:
+            out = super().snapshot()
+            out['game'] = dict(self.native_observation)
+            if self.native_observation.get('phase') == 'COUNTDOWN':
+                out['ready'] = out['child_alive']
+            return out
 
-    def _line(self,generation,line):
-        if generation!=self.generation:return
-        self.operator_native_line(line)
-        try:event=native_state(line)
-        except ValueError:event=None
-        if event is not None:
-            self.native_observation=event
-            self.operator_native_state(event)
-            state={'IDLE':'READY','LOBBY':'LOBBY','COUNTDOWN':'COUNTDOWN','IN_GAME':'IN_GAME'}[event['phase']]
-            if state!=self.state:self.transition(state,'native_offline_lifecycle')
+    def _line(self, generation, line):
+        if generation != self.generation:
             return
-        super()._line(generation,line)
+        self.operator_native_line(line)
+        try:
+            event = native_state(line)
+        except ValueError:
+            event = None
+        if event is not None:
+            with self.guard:
+                self.native_observation = event
+            self.operator_native_state(event)
+            state = {'IDLE': 'READY', 'LOBBY': 'LOBBY', 'COUNTDOWN': 'COUNTDOWN', 'IN_GAME': 'IN_GAME'}[event['phase']]
+            if state != self.state:
+                self.transition(state, 'native_offline_lifecycle')
+            return
+        super()._line(generation, line)
 
     def _terminate(self):
         super()._terminate()

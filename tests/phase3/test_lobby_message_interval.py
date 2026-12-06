@@ -13,10 +13,11 @@ import production
 class LobbyMessageIntervalTests(unittest.TestCase):
     def test_missing_legacy_key_defaults_without_mutating_input(self):
         legacy = {key: value for key, value in production.DEFAULTS.items()
-                  if key != "lobby_message_interval"}
+                  if key not in ("lobby_message_interval", "help_message_interval")}
         original = dict(legacy)
         result = production.settings(legacy)
         self.assertEqual(result["lobby_message_interval"], 20)
+        self.assertEqual(result["help_message_interval"], 1200)
         self.assertEqual(legacy, original)
         self.assertEqual(production.settings(result), result)
 
@@ -30,6 +31,14 @@ class LobbyMessageIntervalTests(unittest.TestCase):
                       "+20", " 20", "20 ", "1e2", "", [], {}):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 production.settings({**production.DEFAULTS, "lobby_message_interval": value})
+        for value in (10, 1200, 7200, "10", "1200", "7200"):
+            with self.subTest(help_value=value):
+                result = production.settings({**production.DEFAULTS, "help_message_interval": value})
+                self.assertIs(type(result["help_message_interval"]), int)
+                self.assertEqual(result["help_message_interval"], int(value))
+        for value in (True, False, None, 9, 7201, -1, 1200.0, "9", "7201", ""):
+            with self.subTest(help_invalid=value), self.assertRaises(ValueError):
+                production.settings({**production.DEFAULTS, "help_message_interval": value})
 
     def test_global_interval_survives_every_selected_preset_and_legacy_json(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -92,7 +101,12 @@ class LobbyMessageIntervalTests(unittest.TestCase):
         self.assertIn("next AMP Start/Restart", field["Description"])
         self.assertFalse(field["IncludeInCommandLine"])
         self.assertEqual([item["ParamFieldName"] for item in fields
-                          if item["ParamFieldName"].endswith("message_interval")], ["lobby_message_interval"])
+                          if item["ParamFieldName"].endswith("message_interval")],
+                         ["lobby_message_interval", "help_message_interval"])
+        help_field = next(item for item in fields if item["ParamFieldName"] == "help_message_interval")
+        self.assertEqual((help_field["DefaultValue"], help_field["minValue"], help_field["maxValue"]),
+                         ("1200", "10", "7200"))
+        self.assertEqual(help_field["Subcategory"], "Lobby / Messages:chat:35")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import signal
 import sys
 import threading
@@ -9,17 +10,24 @@ from .config import load_config
 from .service import Supervisor
 
 
+class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    block_on_close = False
+
+
 def serve(supervisor):
     class Handler(BaseHTTPRequestHandler):
+        timeout = 5.0
+
         def do_GET(self):
-            status = supervisor.snapshot()
             if self.path == "/health/live":
-                alive=getattr(supervisor,"live",supervisor.running)
+                alive = getattr(supervisor, "live", supervisor.running)
                 body, code = {"alive": alive}, 200 if alive else 503
             elif self.path == "/health/ready":
+                status = supervisor.snapshot()
                 body, code = status, 200 if status["ready"] else 503
             elif self.path == "/status":
-                body, code = status, 200
+                body, code = supervisor.snapshot(), 200
             else:
                 body, code = {"error": "not found"}, 404
             payload = json.dumps(body).encode()
@@ -33,12 +41,13 @@ def serve(supervisor):
             pass
 
     http = supervisor.config["http"]
-    server = ThreadingHTTPServer((http["host"], http["port"]), Handler)
+    server = _BoundedThreadingHTTPServer((http["host"], http["port"]), Handler)
     threading.Thread(target=server.serve_forever, name="status-http", daemon=True).start()
     return server
 
 
 def main():
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description="Native Warcraft III hostbot supervisor")
     parser.add_argument("--config", required=True)
     parser.add_argument("--check", action="store_true", help="validate config without starting processes")
@@ -93,7 +102,12 @@ def main():
     supervisor.start().join()
     server.shutdown()
     server.server_close()
-    return 3 if getattr(supervisor,"engine_observed",False) or getattr(supervisor,"permanent_errors",{}).get("supervisor") else 0
+    failed = (
+        getattr(supervisor, "engine_observed", False)
+        or getattr(supervisor, "permanent_errors", {}).get("supervisor")
+        or getattr(supervisor, "cycle_failed", False)
+    )
+    return 3 if failed else 0
 
 
 if __name__ == "__main__":

@@ -260,9 +260,36 @@ class OperatorLogMixin:
             self._operator_events = OperatorEvents()
         return self._operator_events
 
-    def _operator_emit(self, events):
-        for kind, fields in events:
-            self.log(kind, **fields)
+    def _write_log_record(self, events, kind, fields):
+        """Append one redacted JSONL entry and render human prose (non-recursive; caller holds guard)."""
+        fields = safe_fields(fields)
+        instant = datetime.now(timezone.utc)
+        item = {'time': instant.isoformat(), 'event': kind, **fields}
+        data = json.dumps(item, ensure_ascii=False) + '\n'
+        journal = self.runtime / 'supervisor.jsonl'
+        if journal.is_symlink():
+            raise ValueError('OPERATOR_JOURNAL_REJECTED')
+        if journal.exists() and journal.stat().st_size + len(data.encode()) > JOURNAL_LIMIT:
+            for index in (2, 1):
+                old = journal.with_suffix(f'.jsonl.{index}')
+                if old.exists():
+                    old.replace(journal.with_suffix(f'.jsonl.{index + 1}'))
+            journal.replace(journal.with_suffix('.jsonl.1'))
+        fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'a', encoding='utf-8') as out:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(data)
+        rendered = events.prose(kind, fields)
+        if rendered:
+            level, component, message = rendered
+            local_time = instant.astimezone()
+            print(f'{local_time:%Y-%m-%d %H:%M:%S} {level} {component}: {message}',
+                  file=self.output, flush=True)
+
+    def _operator_emit(self, emitted):
+        events = self._operator()
+        for kind, fields in emitted:
+            self._write_log_record(events, kind, fields)
 
     def operator_native_line(self, line):
         with self.guard:
@@ -277,30 +304,8 @@ class OperatorLogMixin:
             self._operator_emit(self._operator().reset())
 
     def log(self, kind, **fields):
-        fields = safe_fields(fields)
-        instant = datetime.now(timezone.utc)
-        item = {'time': instant.isoformat(), 'event': kind, **fields}
-        data = json.dumps(item, ensure_ascii=False) + '\n'
         with self.guard:
             events = self._operator()
             if kind == 'component_stopped' and fields.get('component') == 'native':
                 self._operator_emit(events.reset())
-            journal = self.runtime / 'supervisor.jsonl'
-            if journal.is_symlink():
-                raise ValueError('OPERATOR_JOURNAL_REJECTED')
-            if journal.exists() and journal.stat().st_size + len(data.encode()) > JOURNAL_LIMIT:
-                for index in (2, 1):
-                    old = journal.with_suffix(f'.jsonl.{index}')
-                    if old.exists():
-                        old.replace(journal.with_suffix(f'.jsonl.{index + 1}'))
-                journal.replace(journal.with_suffix('.jsonl.1'))
-            fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'a', encoding='utf-8') as out:
-                os.fchmod(out.fileno(), 0o600)
-                out.write(data)
-            rendered = events.prose(kind, fields)
-            if rendered:
-                level, component, message = rendered
-                local_time = instant.astimezone()
-                print(f'{local_time:%Y-%m-%d %H:%M:%S} {level} {component}: {message}',
-                      file=self.output, flush=True)
+            self._write_log_record(events, kind, fields)

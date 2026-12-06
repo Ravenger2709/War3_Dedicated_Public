@@ -16,7 +16,7 @@ from .map_cycle import validate_cycle
 from .mpq import LIBRARY, _check_sealed_fd, extract_sealed_map
 from .preload_inputs import MapInput, _fingerprint, _open_regular, pin_preload_inputs
 from .presets import (AI_OFF, _resolve_named_snapshot, map_info, parse_presets,
-                      script_evidence, short_title)
+                      script_evidence, short_title, validate_mapcfg)
 
 
 @dataclass(frozen=True)
@@ -164,12 +164,11 @@ def prepare_preload_cycle(cycle, source, gameplay, *, default_map_bytes, library
                 validate_manual_capacity(game, analysis)
                 resolved, ai = game, AI_OFF
                 cfg = ''.join(key + ' = ' + value + '\n' for key, value in sorted(manual_cfg.items()))
-                # Validate the exact canonical bytes before admitting this entry.
-                from .preload_manifest import _mapcfg
-                _mapcfg(cfg)
+                validate_mapcfg(cfg)
             else:
                 resolved, ai, cfg, _, _ = _resolve_named_snapshot(
                     source, game, presets, capabilities, sealed_analysis=analysis)
+                validate_mapcfg(cfg)
             result.append(PreparedPreset(entry.preset_id, index, entry.sha256,
                                          MappingProxyType(dict(resolved)),
                                          MappingProxyType(dict(ai)), cfg))

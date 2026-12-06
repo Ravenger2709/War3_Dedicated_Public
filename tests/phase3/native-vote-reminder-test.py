@@ -109,7 +109,7 @@ class VoteReminderTests(unittest.TestCase):
         self.assertFalse(b.disconnected)
 
     def test_configured_interval_controls_auto_vote_and_help_with_immediate_replies(self):
-        n=self.start(bot_lobby_message_interval='13');a=n.peer('First')
+        n=self.start(bot_lobby_message_interval='13',bot_help_message_interval='13');a=n.peer('First')
         # A command reply is immediate even before the first periodic notice.
         a.chat('!vote');wait(lambda:'Voting requires at least 2 human players (1 more needed).' in a.chats())
         settle(10.5);self.assertFalse(messages(a,AUTO));self.assertFalse(messages(a,VOTE))
@@ -127,6 +127,13 @@ class VoteReminderTests(unittest.TestCase):
         wait(lambda:len(messages(a,help_prefix))==2,5)
         self.assertAlmostEqual(messages(a,help_prefix)[1][0]-messages(a,help_prefix)[0][0],13,delta=.7)
 
+    def test_default_help_interval_is_twenty_minutes_and_does_not_spam_short_lobby(self):
+        n=self.start(bot_lobby_message_interval='10');a=n.peer('QuietHelp')
+        wait(lambda:len(messages(a,AUTO))==1,12)
+        self.reminder(a,2,1)
+        settle(5.0)
+        self.assertFalse(messages(a,'Type !help to see available server commands.'))
+
     def test_native_default_is_twenty_seconds_without_override(self):
         n=self.native({'bot_autostartplayers':'4','bot_vote_min_players':'2','bot_motdfile':''})
         n.start().create();a=n.peer('DefaultReader')
@@ -139,7 +146,7 @@ class VoteReminderTests(unittest.TestCase):
     def test_countdown_loading_and_loaded_cancel_pending(self):
         for state in ('countdown','loading','loaded'):
             with self.subTest(state=state):
-                n=self.start();a=n.peer('First');b=n.peer('Second')
+                n=self.start(bot_help_message_interval='10');a=n.peer('First');b=n.peer('Second')
                 self.automatic(n,a,4,2)
                 if state=='countdown':
                     a.chat('!vote');b.chat('!vote');wait(lambda:n.state()['phase']=='COUNTDOWN')

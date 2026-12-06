@@ -1,12 +1,14 @@
 """Private stopped-state backups; secret Wine/session/vendor trees are excluded."""
 import argparse
-import ctypes
+from importlib import import_module
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
 import tempfile
+
+fs_io = import_module(".fs_io", __package__) if __package__ else import_module("fs_io")
 
 ALLOWED = {"config", "maps", "state", "sqlite", "logs", "replays"}
 MAX_BYTES = 32 * 1024**3
@@ -38,12 +40,16 @@ def backup(data, output):
         raise ValueError("backup size limit exceeded")
     created = False
     try:
-        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         created = True
-        with os.fdopen(fd, "wb") as stream, tarfile.open(fileobj=stream, mode="w:gz") as archive:
-            for path in paths:
-                archive.add(path, arcname=path.relative_to(data).as_posix(), recursive=False)
-    except Exception:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+                for path in paths:
+                    archive.add(path, arcname=path.relative_to(data).as_posix(), recursive=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
         if created:
             output.unlink(missing_ok=True)
         raise
@@ -80,18 +86,19 @@ def restore(archive, destination):
                     target.mkdir(parents=True, exist_ok=True, mode=0o700)
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    with source.extractfile(member) as incoming, target.open("xb") as outgoing:
+                    out_fd = os.open(
+                        target,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        0o600,
+                    )
+                    os.fchmod(out_fd, 0o600)
+                    with source.extractfile(member) as incoming, os.fdopen(out_fd, "wb") as outgoing:
                         shutil.copyfileobj(incoming, outgoing)
-                    target.chmod(0o600)
             for path in stage.rglob("*"):
                 if path.is_dir():
                     path.chmod(0o700)
             # Linux atomic no-replace rename. A raced destination can never be overwritten.
-            rename = ctypes.CDLL(None, use_errno=True).renameat2
-            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-            rename.restype = ctypes.c_int
-            if rename(-100, os.fsencode(stage), -100, os.fsencode(destination), 1):
-                raise OSError(ctypes.get_errno(), "restore rename rejected")
+            fs_io.renameat2_paths(stage, destination, 1, error_message="restore rename rejected")
             stage = None
     finally:
         if stage is not None:
@@ -109,10 +116,12 @@ def cli(action, argv=None):
     args = parser.parse_args(argv)
     try:
         if action == "backup":
-            from production import deployment, stopped
-            spec = deployment(args.instance_dir)
-            stopped(spec)
-            backup(args.instance_dir / "data", args.output)
+            prod = import_module(".production", __package__) if __package__ else import_module("production")
+            acct = import_module(".account", __package__) if __package__ else import_module("account")
+            spec = prod.deployment(args.instance_dir)
+            with acct.locked(args.instance_dir / "control/account-setup.lock", create=True):
+                prod.stopped(spec)
+                backup(args.instance_dir / "data", args.output)
             print("Private stopped-state backup created; vendor/profile/prefix/session excluded.")
         else:
             restore(args.archive, args.new_data_dir)

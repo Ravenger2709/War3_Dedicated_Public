@@ -14,9 +14,8 @@ import secrets
 import stat
 import time
 
-from .lifecycle import _unique_pairs
+from .fs_primitives import check_dir_identity, rename_noreplace, strict_json_loads
 from .process_ownership import OwnedChild, ProcessOwnershipError, _identity
-from .reservation_marker import _rename_noreplace
 from .session_lease import SessionLease
 
 
@@ -35,8 +34,7 @@ def _parse(line):
     if len(line) > _MAX_LINE or not line.startswith(_PREFIX):
         raise NativeSessionError('invalid session line')
     try:
-        value = json.loads(line[len(_PREFIX):].decode('ascii'), object_pairs_hook=_unique_pairs,
-                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        value = strict_json_loads(line[len(_PREFIX):].decode('ascii'))
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise NativeSessionError('invalid session JSON') from exc
     if (type(value) is not dict or type(value.get('version')) is not int
@@ -61,11 +59,8 @@ class NativeSessionReader:
             raise NativeSessionError('owned child and session lease required')
         if not isinstance(child.child.stdout, io.FileIO):
             raise NativeSessionError('unbuffered binary child stdout required')
-        lease.check()
-        if lease._reader_claimed or any(name.startswith(('session-', '.session-'))
-                                        for name in os.listdir(lease.journal_fd)):
+        if not lease.claim_reader():
             raise NativeSessionError('session journal already claimed')
-        lease._reader_claimed = True
         self.child, self.lease = child, lease
         self.ipc_binding = ipc_binding
         self.stdout = child.child.stdout
@@ -107,8 +102,15 @@ class NativeSessionReader:
                     'start_ticks': current.start_ticks,
                     'pid_namespace_device': child_ns.st_dev, 'pid_namespace_inode': child_ns.st_ino,
                     'exe_device': exe.st_dev, 'exe_inode': exe.st_ino}
-        except (OSError, ProcessOwnershipError) as exc:
+        except (OSError, ValueError, ProcessOwnershipError) as exc:
             raise NativeSessionError('child identity unavailable') from exc
+
+    @property
+    def session_record(self):
+        return self._session_record
+
+    def persist_owned_line(self, line):
+        return self._persist_owned_line(line)
 
     def read_and_persist(self, timeout=10):
         """Consume stdout until one strict startup line, then fsync its binding.
@@ -162,9 +164,8 @@ class NativeSessionReader:
                 or (record['journal_device'], record['journal_inode']) != (journal.st_dev, journal.st_ino)):
             raise NativeSessionError('native startup identity mismatch')
         if self.ipc_binding is not None:
-            from .lifecycle import _check_directory
             ipc_fd, ipc_path = self.ipc_binding
-            _check_directory(str(ipc_path), ipc_fd)
+            check_dir_identity(str(ipc_path), ipc_fd, error=NativeSessionError)
             ipc = os.fstat(ipc_fd)
             if record['version'] != 2 or (record['ipc_device'], record['ipc_inode']) != (ipc.st_dev, ipc.st_ino):
                 raise NativeSessionError('native IPC identity mismatch')
@@ -192,18 +193,16 @@ class NativeSessionReader:
             os.close(fd)
             fd = -1
             if self.ipc_binding is not None:
-                from .lifecycle import _check_directory
-                _check_directory(str(self.ipc_binding[1]), self.ipc_binding[0])
+                check_dir_identity(str(self.ipc_binding[1]), self.ipc_binding[0], error=NativeSessionError)
             if self._verify() != native_identity:
                 raise NativeSessionError('native identity changed before persistence')
-            _rename_noreplace(self.lease.journal_fd, temporary, name)
+            rename_noreplace(self.lease.journal_fd, temporary, name)
             published = True
             os.fsync(self.lease.journal_fd)
             self.lease.check()
             self.bound = True
             self._session_record = dict(record)
-            self.lease._native_reader = self
-            self.lease._native_generation = record['session_generation']
+            self.lease.bind_reader(self, record['session_generation'])
             return binding
         finally:
             if fd >= 0:

@@ -12,7 +12,7 @@ import struct
 from .config import gameplay_config
 from .preload_catalog import PreparedPreload
 from .preload_inputs import PinnedCatalog, _new_memfd, _SEALS, _write_all
-from .presets import lobby_name, map_basename, preset_id
+from .presets import lobby_name, map_basename, preset_id, validate_mapcfg
 
 _MAGIC = b'W3PRLD01'
 _HEADER = struct.Struct('<8sHHBBQQ')
@@ -59,45 +59,7 @@ def _settings(values):
 
 
 def _mapcfg(raw):
-    if not isinstance(raw, str) or not raw or '\x00' in raw:
-        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
-    encoded = raw.encode('utf-8')
-    if len(encoded) > 8192:
-        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
-    allowed = {'map_path', 'map_localpath', 'map_speed', 'map_visibility',
-               'map_observers', 'map_flags', 'map_loadingame'}
-    allowed.update('map_slot' + str(i) for i in range(1, 13))
-    values = {}
-    for line in raw.splitlines():
-        key, sep, value = line.partition('=')
-        key, value = key.strip(), value.strip()
-        if not sep or key not in allowed or key in values or not value:
-            raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
-        values[key] = value
-    required = {'map_path', 'map_localpath'}
-    if not required <= values.keys():
-        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
-    map_basename(values['map_localpath'])
-    path = values['map_path']
-    components = path.split('\\')
-    if (len(path.encode('utf-8')) > 53 or len(components) < 1 or
-            any(not re.fullmatch(r'[A-Za-z0-9_ ()+.-]+', part) or '..' in part
-                or part in ('.', '..') for part in components)):
-        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
-    map_basename(components[-1])
-    for key, low, high in (('map_speed', 1, 3), ('map_visibility', 1, 4),
-                           ('map_observers', 1, 4), ('map_flags', 0, 31),
-                           ('map_loadingame', 0, 1)):
-        if key in values: _string_number(values[key], low, high)
-    slots = [i for i in range(1, 13) if 'map_slot' + str(i) in values]
-    if slots != list(range(1, len(slots) + 1)):
-        raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
-    for i in slots:
-        parts = values['map_slot' + str(i)].split()
-        if len(parts) != 9:
-            raise ValueError('PRELOAD_MANIFEST_MAPCFG_REJECTED')
-        for part in parts: _string_number(part, 0, 255)
-    return encoded
+    return validate_mapcfg(raw)
 
 
 def _entry_settings(entry):
@@ -244,6 +206,7 @@ def seal_startup_manifest(prepared):
     fd = _new_memfd()
     try:
         _write_all(fd, data)
+        os.lseek(fd, 0, os.SEEK_SET)
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _SEALS)
         if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & _SEALS != _SEALS:
             raise ValueError('PRELOAD_MANIFEST_SEAL_REJECTED')

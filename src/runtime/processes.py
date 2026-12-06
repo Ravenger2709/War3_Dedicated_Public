@@ -1,5 +1,4 @@
 """Private runtime files and prefix-scoped cleanup; never inspect process secrets."""
-import ctypes
 import fcntl
 import json
 import os
@@ -10,12 +9,12 @@ import subprocess
 import tempfile
 import time
 
-_LIBC = ctypes.CDLL(None, use_errno=True)
+from .fs_primitives import create_private_dirs, read_proc_stat, set_parent_death_signal
 
 
 def guard_parent(parent_pid):
     """Linux child setup: close the spawn/ownership-record SIGKILL race."""
-    if _LIBC.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent_pid:
+    if set_parent_death_signal(signal.SIGKILL) != 0 or os.getppid() != parent_pid:
         os._exit(70)
 
 
@@ -153,7 +152,11 @@ class PrivateLogBudget:
             if kind == 'archive':
                 self._remove(path)
             else:
-                fd, _ = self._open(path)
+                try:
+                    fd, _ = self._open(path)
+                except FileNotFoundError:
+                    total -= size
+                    continue
                 try:
                     os.ftruncate(fd, 0)
                 finally:
@@ -181,7 +184,7 @@ def checked_path(value):
 def private_directory(path, create=False):
     path = checked_path(path)
     if create:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        create_private_dirs(path, mode=0o700)
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
             or stat.S_IMODE(info.st_mode) != 0o700):
@@ -257,12 +260,7 @@ class OwnedLock:
 
 
 def process_stat(pid, proc=Path('/proc')):
-    text = (proc / str(pid) / 'stat').read_text(errors='replace')
-    end = text.rindex(')')
-    fields = text[end + 2:].split()
-    return {'pid': int(pid), 'name': text[text.index('(') + 1:end],
-            'state': fields[0], 'ppid': int(fields[1]), 'pgid': int(fields[2]),
-            'start_ticks': int(fields[19])}
+    return read_proc_stat(pid, proc=proc)
 
 
 def process_identity(pid):
@@ -349,10 +347,20 @@ def stop_group(identity, timeout=2):
         deadline = time.monotonic() + timeout
         while process_identity(identity['pid']) == identity and time.monotonic() < deadline:
             if process_stat(identity['pid'])['state'] == 'Z':
+                # Leader is a zombie pinning the PGID; ensure no descendants survive.
+                try:
+                    os.killpg(identity['pgid'], signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 return True
             time.sleep(0.05)
         if process_identity(identity['pid']) == identity:
             os.killpg(identity['pgid'], signal.SIGKILL)
+            drain_deadline = time.monotonic() + min(0.5, max(0.1, float(timeout)))
+            while process_identity(identity['pid']) == identity and time.monotonic() < drain_deadline:
+                if process_stat(identity['pid'])['state'] == 'Z':
+                    break
+                time.sleep(0.02)
         return True
     except ProcessLookupError:
         return True

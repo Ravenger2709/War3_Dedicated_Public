@@ -8,6 +8,7 @@ import random
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -53,9 +54,10 @@ class Supervisor:
 
     def snapshot(self):
         with self.guard:
-            alive = self.process is not None and self.process.poll() is None
+            proc = self.process
+            alive = proc is not None and proc.poll() is None
             return {"state": self.state, "reason": self.reason, "mode": self.config["mode"],
-                    "pid": self.process.pid if alive else None,
+                    "pid": proc.pid if alive else None,
                     "child_alive": alive, "ready": alive and self.state in {"READY", "LOBBY", "IN_GAME"},
                     "iccup_authenticated": False, "restarts": self.restarts,
                     "last_exit_code": self.last_exit_code, "last_log_time": self.last_log_time,
@@ -63,10 +65,22 @@ class Supervisor:
 
     def _save(self):
         dest = self.runtime / "status.json"
-        temp = dest.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.snapshot(), ensure_ascii=False) + "\n", encoding="utf-8")
-        os.chmod(temp, 0o600)
-        temp.replace(dest)
+        if dest.is_symlink():
+            raise ValueError("STATUS_SYMLINK_REJECTED")
+        payload = json.dumps(self.snapshot(), ensure_ascii=False) + "\n"
+        fd, temp = tempfile.mkstemp(prefix=".status.", dir=self.runtime)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(temp, dest)
+        finally:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
 
     def log(self, kind, **fields):
         item = {"time": datetime.now(timezone.utc).isoformat(), "event": kind, **fields}
@@ -100,7 +114,10 @@ class Supervisor:
                     break
                 if generation == self.generation:
                     self.last_log_time = datetime.now(timezone.utc).isoformat()
-                    self.log("hostbot", message=sanitize(line))
+                    try:
+                        self.log("hostbot", message=sanitize(line))
+                    except OSError:
+                        pass
                 # Backpressure bounds memory without silently losing lifecycle events.
                 while self.running and generation == self.generation and not self.stopping_child:
                     try:
@@ -130,7 +147,8 @@ class Supervisor:
         self.log("child_started", pid=self.process.pid)
 
     def _terminate(self):
-        proc = self.process
+        with self.guard:
+            proc = self.process
         if proc is None:
             return
         self.stopping_child = True
@@ -144,16 +162,24 @@ class Supervisor:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                proc.wait()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
             except ProcessLookupError:
-                proc.wait()
-        self.last_exit_code = proc.returncode
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        with self.guard:
+            self.last_exit_code = proc.returncode
         # The reader logs directly, including final diagnostics after SIGTERM.
         # Never discard these merely because the lifecycle loop is stopping.
         if self.reader is not None:
             self.reader.join(timeout=1)
-        self.process = None
-        self.generation += 1
+        with self.guard:
+            self.process = None
+            self.generation += 1
 
     def _failure(self, reason):
         self._terminate()

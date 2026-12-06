@@ -15,11 +15,18 @@ The journal directory and the callback are in one trusted ownership domain.
 
 from dataclasses import dataclass
 import fcntl
-import json
 import os
 import re
 import stat
 from typing import Callable
+
+from .fs_primitives import (
+    check_dir_identity,
+    open_dir_nofollow,
+    read_fd_bounded,
+    strict_json_loads,
+    unique_pairs_hook,
+)
 
 
 _MAX_EVENT_BYTES = 4096
@@ -89,35 +96,25 @@ class ScanResult:
 
 
 def _open_directory(path):
-    path = os.fspath(path)
-    if not isinstance(path, str) or not path.startswith('/') or '\0' in path:
-        raise LifecycleJournalError('journal path must be an absolute text path')
-    parts = path.split('/')[1:]
-    if not parts or any(part in ('', '.', '..') for part in parts):
-        raise LifecycleJournalError('invalid journal directory path')
-    fd = os.open('/', _DIR_FLAGS)
-    try:
-        for part in parts:
-            new_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
-            os.close(fd)
-            fd = new_fd
-        info = os.fstat(fd)
-        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise LifecycleJournalError('journal directory must be owned by the effective UID and mode 0700')
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
+    return open_dir_nofollow(
+        path,
+        error=LifecycleJournalError,
+        invalid_text_message='journal path must be an absolute text path',
+        invalid_path_message='invalid journal directory path',
+        mode_message='journal directory must be owned by the effective UID and mode 0700',
+    )
 
 
 def _check_directory(path, held_fd):
-    current_fd = _open_directory(path)
-    try:
-        held, current = os.fstat(held_fd), os.fstat(current_fd)
-        if (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino):
-            raise LifecycleJournalError('journal directory was replaced')
-    finally:
-        os.close(current_fd)
+    check_dir_identity(
+        path,
+        held_fd,
+        error=LifecycleJournalError,
+        replaced_message='journal directory was replaced',
+        invalid_text_message='journal path must be an absolute text path',
+        invalid_path_message='invalid journal directory path',
+        mode_message='journal directory must be owned by the effective UID and mode 0700',
+    )
 
 
 def _read_file(directory_fd, name):
@@ -129,15 +126,7 @@ def _read_file(directory_fd, name):
                 or before.st_nlink not in (1, 2)
                 or not 0 < before.st_size <= _MAX_EVENT_BYTES):
             raise LifecycleJournalError('invalid journal file metadata: ' + name)
-        chunks = []
-        remaining = _MAX_EVENT_BYTES + 1
-        while remaining:
-            data = os.read(fd, remaining)
-            if not data:
-                break
-            chunks.append(data)
-            remaining -= len(data)
-        raw = b''.join(chunks)
+        raw = read_fd_bounded(fd, _MAX_EVENT_BYTES)
         after = os.fstat(fd)
         identity = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink)
         if len(raw) != before.st_size or identity(before) != identity(after):
@@ -147,13 +136,7 @@ def _read_file(directory_fd, name):
         os.close(fd)
 
 
-def _unique_pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError('duplicate field')
-        result[key] = value
-    return result
+_unique_pairs = unique_pairs_hook(message='duplicate field')
 
 
 def _parse(name, raw):
@@ -162,8 +145,7 @@ def _parse(name, raw):
     if match is None and close is None:
         raise LifecycleJournalError('invalid event filename: ' + name)
     try:
-        obj = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_pairs,
-                         parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid constant')))
+        obj = strict_json_loads(raw)
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise LifecycleJournalError('invalid event JSON: ' + name) from exc
     if close is not None:

@@ -11,8 +11,10 @@ import re
 import secrets
 import stat
 
-from .lifecycle import _check_directory, _open_directory
-from .reservation_marker import _rename_noreplace, _verify_marker
+from .fs_primitives import check_dir_identity, open_dir_nofollow, rename_noreplace
+from .reservation_marker import _verify_marker
+
+_rename_noreplace = rename_noreplace
 
 _HEX32 = re.compile(r'[0-9a-f]{32}\Z', re.ASCII)
 _HEX64 = re.compile(r'[0-9a-f]{64}\Z', re.ASCII)
@@ -45,10 +47,10 @@ class Request:
 
 def _publish_exact(directory, name, payload, request=None):
     directory = os.fspath(directory)
-    dir_fd = _open_directory(directory)
+    dir_fd = open_dir_nofollow(directory, error=PreloadIPCError)
     temp = None
     try:
-        _check_directory(directory, dir_fd)
+        check_dir_identity(directory, dir_fd, error=PreloadIPCError)
         if request is not None:
             _verify_marker(dir_fd, 'request-' + request.request_id + '.ready', request.payload())
         try:
@@ -68,7 +70,7 @@ def _publish_exact(directory, name, payload, request=None):
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            _check_directory(directory, dir_fd)
+            check_dir_identity(directory, dir_fd, error=PreloadIPCError)
             if request is not None:
                 _verify_marker(dir_fd, 'request-' + request.request_id + '.ready', request.payload())
             try:
@@ -77,11 +79,11 @@ def _publish_exact(directory, name, payload, request=None):
             except FileExistsError:
                 pass
             _verify_marker(dir_fd, name, payload)
-        _check_directory(directory, dir_fd)
+        check_dir_identity(directory, dir_fd, error=PreloadIPCError)
         if request is not None:
             _verify_marker(dir_fd, 'request-' + request.request_id + '.ready', request.payload())
         os.fsync(dir_fd)
-        _check_directory(directory, dir_fd)
+        check_dir_identity(directory, dir_fd, error=PreloadIPCError)
         _verify_marker(dir_fd, name, payload)
         return name
     finally:
@@ -124,14 +126,14 @@ def read_ack(directory, request):
         raise PreloadIPCError('invalid preload request')
     request.__post_init__()
     directory = os.fspath(directory)
-    dir_fd = _open_directory(directory)
+    dir_fd = open_dir_nofollow(directory, error=PreloadIPCError)
     name = 'ack-' + request.request_id + '.ready'
     try:
-        _check_directory(directory, dir_fd)
+        check_dir_identity(directory, dir_fd, error=PreloadIPCError)
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
         except FileNotFoundError:
-            _check_directory(directory, dir_fd)
+            check_dir_identity(directory, dir_fd, error=PreloadIPCError)
             return None
         try:
             before = os.fstat(fd)
@@ -155,11 +157,11 @@ def read_ack(directory, request):
                         for status in statuses}
             if data not in expected:
                 raise PreloadIPCError('invalid or conflicting preload ACK')
-            _check_directory(directory, dir_fd)
+            check_dir_identity(directory, dir_fd, error=PreloadIPCError)
             _verify_marker(dir_fd, 'request-' + request.request_id + '.ready', request.payload())
             _verify_marker(dir_fd, name, data)
             os.fsync(dir_fd)
-            _check_directory(directory, dir_fd)
+            check_dir_identity(directory, dir_fd, error=PreloadIPCError)
             _verify_marker(dir_fd, 'request-' + request.request_id + '.ready', request.payload())
             _verify_marker(dir_fd, name, data)
             return expected[data]

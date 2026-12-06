@@ -100,7 +100,8 @@ def analyze(path, host_path, image, docker, env, owner):
             '--read-only', '--user', owner, '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges:true', '--pids-limit', '32', '--memory', '256m',
             '--memory-swap', '256m', '--cpus', '1', '--ulimit', 'core=0', '--log-driver', 'none',
-            '--no-healthcheck', '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777',
+            '--no-healthcheck', '--stop-timeout', '1',
+            '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777',
             '--mount', f'type=bind,src={host_path},dst=/selected.w3x,readonly', '--workdir', '/',
             '--entrypoint', 'python3', image, '-m', 'src.runtime.presets', '/selected.w3x']
     output = bytearray()
@@ -122,15 +123,25 @@ def analyze(path, host_path, image, docker, env, owner):
                                 output.extend(chunk)
                                 if len(output) > 65536:
                                     raise ValueError('map analysis output too large')
-                if process.wait(timeout=max(.001, deadline - time.monotonic())):
+                try:
+                    code = process.wait(timeout=max(.001, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    raise ValueError('map analysis timeout') from None
+                if code:
                     raise ValueError('map analysis failed')
             finally:
                 if process.poll() is None:
                     process.kill()
-                    process.wait(timeout=5)
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
     finally:
-        subprocess.run([*docker, 'rm', '--force', name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, env=env, timeout=5, check=False)
+        try:
+            subprocess.run([*docker, 'rm', '--force', name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, env=env, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
     def pairs(items):
         result = {}
         for key, value in items:

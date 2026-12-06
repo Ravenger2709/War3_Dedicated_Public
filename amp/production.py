@@ -15,8 +15,15 @@ import tempfile
 import uuid
 
 # Source checkout: amp.production/amp.account. Installed control: flat siblings.
+fs_io = import_module(".fs_io", __package__) if __package__ else import_module("fs_io")
 account = import_module(".account", __package__) if __package__ else import_module("account")
 map_discovery = import_module(".map_discovery", __package__) if __package__ else import_module("map_discovery")
+
+CONTROL_FILES = (
+    "fs_io.py", "production.py", "production-launch.py",
+    "account.py", "map_discovery.py", "power_recovery.py", "runtime_attachment.py",
+)
+MAX_RETAINED_HISTORY = 32
 
 DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
 CHECKS = {"clean_build", "unit", "integration", "native_sanitizers", "star_relay_mock",
@@ -28,7 +35,8 @@ DEFAULTS = {
     "vote_enabled": True, "vote_required_percent": 60, "vote_min_players": 2,
     "vote_timeout": 60, "vote_cooldown": 30, "lobby_refresh_enabled": True,
     "lobby_refresh_interval": 10, "lobby_refresh_mode": "slot_toggle",
-    "lobby_message_interval": 20, "empty_lobby_rotation_minutes": 10,
+    "lobby_message_interval": 20, "help_message_interval": 1200,
+    "empty_lobby_rotation_minutes": 10,
     "autohost_enabled": True, "reconnect_enabled": True, "map_preset": "manual",
     "autostart_enabled": True,
 }
@@ -36,6 +44,7 @@ RANGES = {"game_port": (6113, 6113), "max_players": (2, 12), "autostart_players"
           "countdown_seconds": (0, 60), "vote_required_percent": (1, 100),
           "vote_min_players": (2, 12), "vote_timeout": (5, 600), "vote_cooldown": (0, 600),
           "lobby_refresh_interval": (10, 3600), "lobby_message_interval": (10, 3600),
+          "help_message_interval": (10, 7200),
           "empty_lobby_rotation_minutes": (0, 1440),
           "max_concurrent_matches": (1, 5)}
 RO = ("config", "maps", "warcraft")
@@ -80,45 +89,26 @@ class SettingsError(ValueError):
 
 def private_json(path, value):
     """Replace a private JSON file atomically, refusing symlink destinations."""
-    path = Path(path)
-    if path.is_symlink() or path.parent.is_symlink():
-        raise ValueError("symlinked private config rejected")
-    fd, temporary = tempfile.mkstemp(prefix=".war3-json-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            os.fchmod(output.fileno(), 0o600)
-            json.dump(value, output, indent=2, sort_keys=True)
-            output.write("\n")
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    fs_io.atomic_write_json(path, value)
 
 
 def read_json(path):
     path = Path(path)
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
         raise ValueError("missing, oversized or symlinked JSON")
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = fs_io.strict_json_loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
         raise ValueError("JSON object required")
     return value
 
 
 def _preset_json(data):
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate preset JSON key")
-            result[key] = value
-        return result
-    def constant(value):
-        raise ValueError("non-finite preset JSON value")
     try:
-        return json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
+        return fs_io.strict_json_loads(
+            data,
+            duplicate_message="duplicate preset JSON key",
+            constant_message="non-finite preset JSON value",
+        )
     except (ValueError, UnicodeError, RecursionError):
         raise SettingsError("PRESET_JSON_INVALID") from None
 
@@ -174,7 +164,7 @@ def _preset_snapshot(path, private=False, limit=65536):
                 or before.st_nlink != 1 or mode & 0o022 or (private and mode != 0o600)
                 or not 0 < before.st_size <= limit):
             raise ValueError("unsafe preset input")
-        data = os.read(fd, limit + 1)
+        data = fs_io.read_fd_bounded(fd, limit)
         after = os.fstat(fd)
         if (len(data) != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                 != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
@@ -418,17 +408,7 @@ def _preset_restore(path, data, mode):
     if data is None:
         path.unlink(missing_ok=True)
         return
-    fd, temporary = tempfile.mkstemp(prefix=".war3-preset-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as output:
-            os.fchmod(output.fileno(), mode)
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    fs_io.atomic_write_bytes(path, data, mode=mode, prefix=".war3-preset-")
 
 
 class _PresetTransaction:
@@ -577,6 +557,17 @@ def check_retained_history(instance):
                     raise ValueError('retained file changed')
             except (OSError, ValueError, account.AccountError):
                 raise SettingsError("PRESET_HISTORY_CONFLICT", recover) from None
+        # Once every retained entry is verified unmodified, bound disk/startup
+        # growth for metadata snapshots while preserving the newest entries.
+        if name == "preset-metadata-history" and len(names) > MAX_RETAINED_HISTORY:
+            verified = sorted(
+                ((history / child).stat().st_mtime_ns, child) for child in names
+            )
+            for _, stale in verified[:-MAX_RETAINED_HISTORY]:
+                try:
+                    shutil.rmtree(history / stale)
+                except OSError:
+                    pass
 
 
 @contextmanager
@@ -677,13 +668,15 @@ def preset_update(instance, discovery_spec=None, active_transaction=None):
                                                    "file": desired if desired is not None else current})
             check()
     except BaseException:
-        if not transaction.conflicted:
-            try:
-                transaction.rollback()
-            except (OSError, ValueError):
-                transaction.conflict()
-        if state_written:
-            _preset_restore(instance / PRESET_BASELINE, state_bytes, state_mode)
+        try:
+            if not transaction.conflicted:
+                try:
+                    transaction.rollback()
+                except (OSError, ValueError):
+                    transaction.conflict()
+        finally:
+            if state_written:
+                _preset_restore(instance / PRESET_BASELINE, state_bytes, state_mode)
         raise
     finally:
         transaction.close()
@@ -699,6 +692,7 @@ def settings(raw):
     limit = raw.pop("max_concurrent_matches", 3)
     raw = {"map_preset": "manual", "autostart_enabled": True,
            "lobby_message_interval": DEFAULTS["lobby_message_interval"],
+           "help_message_interval": DEFAULTS["help_message_interval"],
            "empty_lobby_rotation_minutes": DEFAULTS["empty_lobby_rotation_minutes"], **raw}
     if set(raw) != set(DEFAULTS):
         raise ValueError("settings must contain exactly the documented fields")
@@ -969,9 +963,7 @@ def validate_cycle_candidate(instance, spec, validated):
         raise SettingsError("MAP_CYCLE_PREFLIGHT_FAILED") from None
     finally:
         # A timed-out Docker client does not imply its container has stopped.
-        subprocess.run([*DOCKER, "rm", "--force", name], env=environment(),
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False, timeout=10)
+        fs_io.cleanup_ephemeral_containers(DOCKER, [name], env=environment(), run=subprocess.run)
 
 
 _CYCLE_AMEND_SCRIPT = '''import json,os,sys
@@ -984,6 +976,20 @@ def amend(root,cycle):
     cycle=_cycle(cycle)
     lease=SessionLease(root,enabled=True)
     try:
+        names=os.listdir(lease.fd)
+        open_existing=getattr(CycleState,'open_for_amendment',None)
+        if open_existing is not None:
+            cursor=open_existing(lease.cursor,lease)
+            if cursor.cycle==cycle:
+                return False
+            if ('native-launch-'+lease.journal.name+'.json' in names
+                    or 'ipc-'+lease.journal.name in names or os.listdir(lease.journal_fd)):
+                raise ValueError('CYCLE_CHANGE_UNRESOLVED_LAUNCH')
+            if cursor.state['pending'] is not None:
+                raise ValueError('CYCLE_CHANGE_PENDING')
+            cursor.change_cycle(cycle)
+            lease.check()
+            return True
         cursor=CycleState.__new__(CycleState)
         try:
             cursor.__init__(lease.cursor,cycle,lease=lease)
@@ -992,7 +998,6 @@ def amend(root,cycle):
             if error.args!=('MAP_CYCLE_CHANGED_REQUIRES_RECONCILIATION',):raise
         # Only the fresh, unused journal left by a verified orderly handoff may
         # authorize a config change. Never erase claims, pending work or history.
-        names=os.listdir(lease.fd)
         if ('native-launch-'+lease.journal.name+'.json' in names
                 or 'ipc-'+lease.journal.name in names or os.listdir(lease.journal_fd)):
             raise ValueError('CYCLE_CHANGE_UNRESOLVED_LAUNCH')
@@ -1000,6 +1005,8 @@ def amend(root,cycle):
         cursor._validate(old)
         if cursor.db_path.exists() and old['version']!=3:
             raise ValueError('MAP_CYCLE_DATABASE_REJECTED')
+        if cursor.db_path.exists():
+            cursor._finish_migration(old)
         if old['pending'] is not None:raise ValueError('CYCLE_CHANGE_PENDING')
         cursor.cycle=old['cycle']
         cursor.state=old
@@ -1034,8 +1041,10 @@ def reconfigure_cycle_stopped(instance, spec, validated):
     boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
     if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot) is None:
         raise SettingsError("POWER_RECOVERY_BLOCKED")
-    name = "war3-cycle-amend-" + uuid.uuid4().hex
-    args = [*DOCKER, "run", "--rm", "--pull=never", "--name", name,
+
+    def helper_args(container_name, script_source):
+        return [
+            *DOCKER, "run", "--rm", "--pull=never", "--name", container_name,
             "--interactive", "--restart=no", "--network", "none", "--read-only",
             "--user", account.generator_owner(spec), "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges:true", "--pids-limit", "32",
@@ -1043,12 +1052,20 @@ def reconfigure_cycle_stopped(instance, spec, validated):
             "--ulimit", "core=0", "--log-driver", "none", "--no-healthcheck",
             "--workdir", "/opt/war3", "--env", "PYTHONDONTWRITEBYTECODE=1",
             "--mount", f"type=bind,src={host / 'data/state/cycle'},dst=/data/state/cycle",
-            "--entrypoint", "python3", spec["image_id"], "-B", "-c", _CYCLE_AMEND_SCRIPT]
+            "--entrypoint", "python3", spec["image_id"], "-B", "-c", script_source,
+        ]
+
+    # Distinct container names prevent async --rm removal races between steps.
+    recovery_name = "war3-boot-recovery-" + uuid.uuid4().hex
+    amend_name = "war3-cycle-amend-" + uuid.uuid4().hex
+    created_names = [recovery_name]
     try:
         try:
-            result = subprocess.run([*args[:-1], recovery_source],
-                                    input=json.dumps({"boot_id": boot}).encode(), env=environment(),
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=30)
+            result = subprocess.run(
+                helper_args(recovery_name, recovery_source),
+                input=json.dumps({"boot_id": boot}).encode(), env=environment(),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=30,
+            )
             recovered = json.loads(result.stdout)
             if type(recovered) is not dict or set(recovered) != {"recovered"} or type(recovered["recovered"]) is not bool:
                 raise ValueError("invalid recovery result")
@@ -1056,13 +1073,16 @@ def reconfigure_cycle_stopped(instance, spec, validated):
                 print("Host reboot recovery completed. Interrupted lobby retired; rotation position and match history retained.", flush=True)
         except (OSError, ValueError, subprocess.SubprocessError):
             raise SettingsError("POWER_RECOVERY_BLOCKED") from None
-        subprocess.run(args, input=json.dumps(validated["map_cycle"]).encode(), env=environment(),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30)
+        created_names.append(amend_name)
+        subprocess.run(
+            helper_args(amend_name, _CYCLE_AMEND_SCRIPT),
+            input=json.dumps(validated["map_cycle"]).encode(), env=environment(),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
+        )
     except (OSError, subprocess.SubprocessError):
         raise SettingsError("CYCLE_CHANGE_BLOCKED") from None
     finally:
-        subprocess.run([*DOCKER, "rm", "--force", name], env=environment(), stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=10)
+        fs_io.cleanup_ephemeral_containers(DOCKER, created_names, env=environment(), run=subprocess.run)
 
 
 def prepare(instance, image_id, acceptance, supervisor_config, native_config, map_config):
@@ -1082,7 +1102,7 @@ def prepare(instance, image_id, acceptance, supervisor_config, native_config, ma
         for name in VENDOR:
             (instance / "vendor" / name).mkdir(mode=0o700, parents=True)
         (instance / "control").mkdir(mode=0o700)
-        for name in ("production.py", "production-launch.py", "account.py", "map_discovery.py", "power_recovery.py", "runtime_attachment.py"):
+        for name in CONTROL_FILES:
             shutil.copyfile(Path(__file__).parent / name, instance / "control" / name)
             (instance / "control" / name).chmod(0o600)
         shutil.copyfile(Path(__file__).parent / "war3-productionconfig.json", instance / PRESET_MANIFEST)
@@ -1146,12 +1166,13 @@ def main(argv=None):
     if args.action == "rollback":
         accepted = read_json(args.gate)
         gate(accepted, args.image_id)
-        stopped(spec)
-        previous = {"deployment": dict(spec), "gate": read_json(instance / "acceptance.json")}
-        spec["image_id"] = args.image_id
-        private_json(instance / "previous-deployment.json", previous)
-        private_json(instance / "acceptance.json", accepted)
-        private_json(instance / "deployment.json", spec)
+        with account.locked(instance / "control/account-setup.lock", create=True):
+            stopped(spec)
+            previous = {"deployment": dict(spec), "gate": read_json(instance / "acceptance.json")}
+            spec["image_id"] = args.image_id
+            private_json(instance / "previous-deployment.json", previous)
+            private_json(instance / "acceptance.json", accepted)
+            private_json(instance / "deployment.json", spec)
         print("Stopped staging image selection changed; start and verify through AMP. Data was retained.")
         return 0
     if args.action == "plan":
@@ -1165,20 +1186,21 @@ def main(argv=None):
         print("Local staging preflight passed; AMP start not performed.")
         return 0
     # Offline setup precedes full preflight (including the first-ever profile).
-    # A failed preflight/merge rolls the profile transaction back before returning.
-    with supervisor_update(instance) as config_writer:
-        with account.profile_update(instance, spec):
-            with preset_update(instance, discovery_spec=spec) as check_revision:
-                with preset_manifest_update(instance, check_revision):
+    # Keep account.profile_update outermost so SIGTERM handling, setup locks,
+    # and full transactional rollback cover preset/supervisor/cycle steps.
+    with account.profile_update(instance, spec):
+        with preset_update(instance, discovery_spec=spec) as check_revision:
+            with preset_manifest_update(instance, check_revision):
+                with supervisor_update(instance) as config_writer:
                     if not check_revision.selected_removed:
                         validated = validate_preset_selection(instance)
                         preflight(instance, spec)
                         validate_cycle_candidate(instance, spec, validated)
                         merge_settings(instance / "data/config/supervisor.json", instance / "data/config/amp-settings.json",
                                        validated=validated, writer=config_writer)
+                        reconfigure_cycle_stopped(instance, spec, validated)
             if check_revision.selected_removed:
                 raise SettingsError("PRESET_ACTIVE_MAP_MISSING")
-    reconfigure_cycle_stopped(instance, spec, validated)
     # No shell, no detached container, no TTY. exec preserves stdin and AMP's SIGTERM chain.
     os.execvpe(DOCKER[0], command(instance, spec), environment())
 

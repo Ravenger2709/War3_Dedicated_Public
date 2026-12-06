@@ -8,6 +8,11 @@ bash scripts/build-ghost.sh
 python3 tests/offline/test_ghost_source_guard.py
 flags=(-std=gnu++11 -O1 -g -fno-omit-frame-pointer -Ivendor/ghostplusplus/ghost -I/deps/usr/include -I/deps/usr/include/x86_64-linux-gnu -Ivendor/ghostplusplus/bncsutil/src -Ivendor/stormlib/src)
 if [[ -n ${GHOST_SANITIZERS:-} ]]; then flags+=("-fsanitize=$GHOST_SANITIZERS"); fi
+g++ "${flags[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/phase4/native-cgroup-v1-test.cpp -o build/native-cgroup-v1-test
+cgroup_fixture=$(mktemp -d)
+trap 'rm -rf -- "$cgroup_fixture"' EXIT
+build/native-cgroup-v1-test "$cgroup_fixture"
 g++ "${flags[@]}" -Dmain=ghost_original_main -c vendor/ghostplusplus/ghost/ghost.cpp -o build/native-test-ghost.o
 objects=()
 for object in vendor/ghostplusplus/ghost/*.o; do
@@ -49,5 +54,6 @@ python3 tests/phase4/native-controlled-restart-test.py
 python3 tests/phase4/native-catalog-close-recovery-test.py
 python3 tests/phase4/native-manual-preload-test.py
 python3 tests/phase3/native-preset-fence-test.py
+python3 tests/phase4/native-map-download-test.py
 python3 tests/bridge/native-publication-test.py
 

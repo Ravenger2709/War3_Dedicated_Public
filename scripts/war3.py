@@ -13,11 +13,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "amp"))
-import account
-import production
-from amp import bootstrap
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from amp import account, bootstrap, production
 
 DEFAULT_INSTANCE = Path.home() / ".war3-dedicated" / "instance"
 MARKER = "control/standalone.json"
@@ -218,26 +216,26 @@ def prepare_start(instance, spec, *, map_preset=None):
     # A checkout upgrade must not compile new settings for an older accepted
     # runtime. Reuse the bootstrap's source-bound schema check on every start.
     bootstrap.supervisor_source(private_object(instance / "acceptance.json"))
-    # Shared helper performs offline profile generation, stopped/image checks and
-    # rollback. All its contexts/locks must close before the runtime is launched.
-    with production.supervisor_update(instance) as config_writer, \
-            selected_preset_update(instance, map_preset) as apply_selection:
-        with account.profile_update(instance, spec):
+    # Keep account.profile_update outermost so SIGTERM protection, setup locks,
+    # and rollback cover preset, supervisor and cycle steps atomically.
+    with account.profile_update(instance, spec):
+        with selected_preset_update(instance, map_preset) as apply_selection:
             selection_transaction = apply_selection()
             with production.preset_update(instance, discovery_spec=spec, active_transaction=selection_transaction) as check:
                 with production.preset_manifest_update(instance, check):
-                    if not check.selected_removed:
-                        validated = production.validate_preset_selection(instance)
-                        production.preflight(instance, spec)
-                        production.validate_cycle_candidate(instance, spec, validated)
-                        kwargs = {"validated": validated, "writer": config_writer}
-                        production.merge_settings(instance / "data/config/supervisor.json", instance / "data/config/amp-settings.json", **kwargs)
-                        bootstrap.validate_startup_config(instance / "data/config/supervisor.json")
-                        if selection_transaction is not None:
-                            selection_transaction.check()
+                    with production.supervisor_update(instance) as config_writer:
+                        if not check.selected_removed:
+                            validated = production.validate_preset_selection(instance)
+                            production.preflight(instance, spec)
+                            production.validate_cycle_candidate(instance, spec, validated)
+                            kwargs = {"validated": validated, "writer": config_writer}
+                            production.merge_settings(instance / "data/config/supervisor.json", instance / "data/config/amp-settings.json", **kwargs)
+                            bootstrap.validate_startup_config(instance / "data/config/supervisor.json")
+                            if selection_transaction is not None:
+                                selection_transaction.check()
+                            production.reconfigure_cycle_stopped(instance, spec, validated)
             if check.selected_removed:
                 raise production.SettingsError("PRESET_ACTIVE_MAP_MISSING")
-    production.reconfigure_cycle_stopped(instance, spec, validated)
 
 
 def start_container(instance, spec, marker, *, foreground=False, restart_policy=None, map_preset=None):
@@ -374,7 +372,7 @@ def main(argv=None):
     except StandaloneError as error:
         print(str(error), file=sys.stderr)
         return 2
-    except production.SettingsError as error:
+    except (account.AccountError, production.SettingsError) as error:
         print(error.public_message, file=sys.stderr)
         return 2
     except (OSError, ValueError, TypeError, KeyError, AttributeError, EOFError, subprocess.SubprocessError) as error:

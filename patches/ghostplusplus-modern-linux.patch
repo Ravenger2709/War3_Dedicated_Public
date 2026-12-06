@@ -12,7 +12,7 @@ index 090fdbe..104e4c6 100644
  $(CXXOBJ): %.o: %.cpp
  	$(CXX) $(CXXFLAGS) -c $< -o $@ 
 diff --git a/ghost/bnetprotocol.cpp b/ghost/bnetprotocol.cpp
-index c1045c8..c517a83 100644
+index c1045c8..0eb7c2a 100644
 --- a/ghost/bnetprotocol.cpp
 +++ b/ghost/bnetprotocol.cpp
 @@ -1131,3 +1131,207 @@ string CIncomingClanList :: GetDescription( )
@@ -115,7 +115,7 @@ index c1045c8..c517a83 100644
 +		",\"host_counter\":" + UTIL_ToString( counter & 0x0FFFFFFF ) +
 +		",\"operation\":\"" + ( publish ? "publish" : "unpublish" ) + "\",\"packet_hex\":\"" + encoded + "\"}\n";
 +	if( json.size( ) > 4096 ) return false;
-+	string temporary = "." + m_Name + "." + UTIL_ToString( (uint32_t)getpid( ) ) + "." + UTIL_ToString( m_Sequence + 1 ) + ".tmp";
++	string temporary = "." + m_Name + "." + UTIL_ToString( (uint32_t)getpid( ) ) + "." + UTIL_ToString( m_Generation ) + "." + UTIL_ToString( m_Sequence + 1 ) + ".tmp";
 +	int fd = openat( m_Directory, temporary.c_str( ), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600 );
 +	if( fd < 0 ) return false;
 +	bool ok = !fchmod( fd, 0600 );
@@ -405,7 +405,7 @@ index 8b54fcd..864ac7a 100644
  	// record everything we need to ban each player in case we decide to do so later
  	// this is because when a player leaves the game an admin might want to ban that player
 diff --git a/ghost/game_base.cpp b/ghost/game_base.cpp
-index 121bc52..f2ab5d0 100644
+index 121bc52..0da6b4a 100644
 --- a/ghost/game_base.cpp
 +++ b/ghost/game_base.cpp
 @@ -25,6 +25,7 @@
@@ -452,7 +452,7 @@ index 121bc52..f2ab5d0 100644
  //
  
 -CBaseGame :: CBaseGame( CGHost *nGHost, CMap *nMap, CSaveGame *nSaveGame, uint16_t nHostPort, unsigned char nGameState, string nGameName, string nOwnerName, string nCreatorName, string nCreatorServer ) : m_GHost( nGHost ), m_SaveGame( nSaveGame ), m_Replay( NULL ), m_Exiting( false ), m_Saving( false ), m_HostPort( nHostPort ), m_GameState( nGameState ), m_VirtualHostPID( 255 ), m_FakePlayerPID( 255 ), m_GProxyEmptyActions( 0 ), m_GameName( nGameName ), m_LastGameName( nGameName ), m_VirtualHostName( m_GHost->m_VirtualHostName ), m_OwnerName( nOwnerName ), m_CreatorName( nCreatorName ), m_CreatorServer( nCreatorServer ), m_HCLCommandString( nMap->GetMapDefaultHCL( ) ), m_RandomSeed( GetTicks( ) ), m_HostCounter( m_GHost->m_HostCounter++ ), m_EntryKey( rand( ) ), m_Latency( m_GHost->m_Latency ), m_SyncLimit( m_GHost->m_SyncLimit ), m_SyncCounter( 0 ), m_GameTicks( 0 ), m_CreationTime( GetTime( ) ), m_LastPingTime( GetTime( ) ), m_LastRefreshTime( GetTime( ) ), m_LastDownloadTicks( GetTime( ) ), m_DownloadCounter( 0 ), m_LastDownloadCounterResetTicks( GetTime( ) ), m_LastAnnounceTime( 0 ), m_AnnounceInterval( 0 ), m_LastAutoStartTime( GetTime( ) ), m_AutoStartPlayers( 0 ), m_LastCountDownTicks( 0 ), m_CountDownCounter( 0 ), m_StartedLoadingTicks( 0 ), m_StartPlayers( 0 ), m_LastLagScreenResetTime( 0 ), m_LastActionSentTicks( 0 ), m_LastActionLateBy( 0 ), m_StartedLaggingTime( 0 ), m_LastLagScreenTime( 0 ), m_LastReservedSeen( GetTime( ) ), m_StartedKickVoteTime( 0 ), m_GameOverTime( 0 ), m_LastPlayerLeaveTicks( 0 ), m_MinimumScore( 0. ), m_MaximumScore( 0. ), m_SlotInfoChanged( false ), m_Locked( false ), m_RefreshMessages( m_GHost->m_RefreshMessages ), m_RefreshError( false ), m_RefreshRehosted( false ), m_MuteAll( false ), m_MuteLobby( false ), m_CountDownStarted( false ), m_GameLoading( false ), m_GameLoaded( false ), m_LoadInGame( nMap->GetMapLoadInGame( ) ), m_Lagging( false ), m_AutoSave( m_GHost->m_AutoSave ), m_MatchMaking( false ), m_LocalAdminMessages( m_GHost->m_LocalAdminMessages )
-+CBaseGame :: CBaseGame( CGHost *nGHost, CMap *nMap, CSaveGame *nSaveGame, uint16_t nHostPort, unsigned char nGameState, string nGameName, string nOwnerName, string nCreatorName, string nCreatorServer ) : m_GHost( nGHost ), m_SaveGame( nSaveGame ), m_Replay( NULL ), m_Exiting( false ), m_Saving( false ), m_HostPort( nHostPort ), m_GameState( nGameState ), m_VirtualHostPID( 255 ), m_FakePlayerPID( 255 ), m_GProxyEmptyActions( 0 ), m_GameName( nGameName ), m_LastGameName( nGameName ), m_VirtualHostName( m_GHost->m_VirtualHostName ), m_OwnerName( nOwnerName ), m_CreatorName( nCreatorName ), m_CreatorServer( nCreatorServer ), m_HCLCommandString( nMap->GetMapDefaultHCL( ) ), m_RandomSeed( GetTicks( ) ), m_HostCounter( m_GHost->AllocateNativeHostCounter( ) ), m_EntryKey( rand( ) ), m_Latency( m_GHost->m_Latency ), m_SyncLimit( m_GHost->m_SyncLimit ), m_SyncCounter( 0 ), m_GameTicks( 0 ), m_CreationTime( GetTime( ) ), m_LastPingTime( GetTime( ) ), m_LastRefreshTime( GetTime( ) ), m_LastDownloadTicks( GetTime( ) ), m_DownloadCounter( 0 ), m_LastDownloadCounterResetTicks( GetTime( ) ), m_LastAnnounceTime( 0 ), m_AnnounceInterval( 0 ), m_LastAutoStartTime( GetTime( ) ), m_AutoStartPlayers( 0 ), m_LastCountDownTicks( 0 ), m_CountDownCounter( 0 ), m_StartedLoadingTicks( 0 ), m_StartPlayers( 0 ), m_LastLagScreenResetTime( 0 ), m_LastActionSentTicks( 0 ), m_LastActionLateBy( 0 ), m_StartedLaggingTime( 0 ), m_LastLagScreenTime( 0 ), m_LastReservedSeen( GetTime( ) ), m_StartedKickVoteTime( 0 ), m_GameOverTime( 0 ), m_LastPlayerLeaveTicks( 0 ), m_MinimumScore( 0. ), m_MaximumScore( 0. ), m_SlotInfoChanged( false ), m_Locked( false ), m_RefreshMessages( m_GHost->m_RefreshMessages ), m_RefreshError( false ), m_RefreshRehosted( false ), m_MuteAll( false ), m_MuteLobby( false ), m_CountDownStarted( false ), m_GameLoading( false ), m_GameLoaded( false ), m_LoadInGame( nMap->GetMapLoadInGame( ) ), m_Lagging( false ), m_AutoSave( m_GHost->m_AutoSave ), m_MatchMaking( false ), m_NativeRefreshSlot( 0, 255, SLOTSTATUS_OPEN, 0, 0, 0, SLOTRACE_RANDOM ), m_LocalAdminMessages( m_GHost->m_LocalAdminMessages )
++CBaseGame :: CBaseGame( CGHost *nGHost, CMap *nMap, CSaveGame *nSaveGame, uint16_t nHostPort, unsigned char nGameState, string nGameName, string nOwnerName, string nCreatorName, string nCreatorServer ) : m_GHost( nGHost ), m_SaveGame( nSaveGame ), m_Replay( NULL ), m_Exiting( false ), m_Saving( false ), m_HostPort( nHostPort ), m_GameState( nGameState ), m_VirtualHostPID( 255 ), m_FakePlayerPID( 255 ), m_GProxyEmptyActions( 0 ), m_GameName( nGameName ), m_LastGameName( nGameName ), m_VirtualHostName( m_GHost->m_VirtualHostName ), m_OwnerName( nOwnerName ), m_CreatorName( nCreatorName ), m_CreatorServer( nCreatorServer ), m_HCLCommandString( nMap->GetMapDefaultHCL( ) ), m_RandomSeed( GetTicks( ) ), m_HostCounter( m_GHost->AllocateNativeHostCounter( ) ), m_EntryKey( rand( ) ), m_Latency( m_GHost->m_Latency ), m_SyncLimit( m_GHost->m_SyncLimit ), m_SyncCounter( 0 ), m_GameTicks( 0 ), m_CreationTime( GetTime( ) ), m_LastPingTime( GetTime( ) ), m_LastRefreshTime( GetTime( ) ), m_LastDownloadTicks( GetTicks( ) ), m_DownloadCounter( 0 ), m_LastDownloadCounterResetTicks( GetTicks( ) ), m_DownloadBudgetTicks( GetTicks( ) ), m_DownloadRoundRobin( 0 ), m_LastAnnounceTime( 0 ), m_AnnounceInterval( 0 ), m_LastAutoStartTime( GetTime( ) ), m_AutoStartPlayers( 0 ), m_LastCountDownTicks( 0 ), m_CountDownCounter( 0 ), m_StartedLoadingTicks( 0 ), m_StartPlayers( 0 ), m_LastLagScreenResetTime( 0 ), m_LastActionSentTicks( 0 ), m_LastActionLateBy( 0 ), m_StartedLaggingTime( 0 ), m_LastLagScreenTime( 0 ), m_LastReservedSeen( GetTime( ) ), m_StartedKickVoteTime( 0 ), m_GameOverTime( 0 ), m_LastPlayerLeaveTicks( 0 ), m_MinimumScore( 0. ), m_MaximumScore( 0. ), m_SlotInfoChanged( false ), m_Locked( false ), m_RefreshMessages( m_GHost->m_RefreshMessages ), m_RefreshError( false ), m_RefreshRehosted( false ), m_MuteAll( false ), m_MuteLobby( false ), m_CountDownStarted( false ), m_GameLoading( false ), m_GameLoaded( false ), m_LoadInGame( nMap->GetMapLoadInGame( ) ), m_Lagging( false ), m_AutoSave( m_GHost->m_AutoSave ), m_MatchMaking( false ), m_NativeRefreshSlot( 0, 255, SLOTSTATUS_OPEN, 0, 0, 0, SLOTRACE_RANDOM ), m_LocalAdminMessages( m_GHost->m_LocalAdminMessages )
  {
 +	m_NativeGameplay.Phase3ConfigValid = m_GHost->m_Phase3ConfigValid;
 +	m_NativeGameplay.MaxPlayers = m_GHost->m_MaxPlayers;
@@ -580,7 +580,151 @@ index 121bc52..f2ab5d0 100644
  		m_RefreshError = false;
  
                  for( vector<CBNET *> :: iterator i = m_GHost->m_BNETs.begin( ); i != m_GHost->m_BNETs.end( ); ++i )
-@@ -584,14 +679,22 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
+@@ -495,65 +590,103 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
+ 
+ 	if( !m_GameLoading && !m_GameLoaded && GetTicks( ) - m_LastDownloadCounterResetTicks >= 1000 )
+ 	{
+-		// hackhack: another timer hijack is in progress here
+-		// since the download counter is reset once per second it's a great place to update the slot info if necessary
+-
+ 		if( m_SlotInfoChanged )
+ 			SendAllSlotInfo( );
+ 
+-		m_DownloadCounter = 0;
+ 		m_LastDownloadCounterResetTicks = GetTicks( );
+ 	}
+ 
+-	if( !m_GameLoading && !m_GameLoaded && GetTicks( ) - m_LastDownloadTicks >= 100 )
++	if( !m_GameLoading && !m_GameLoaded && GetTicks( ) - m_DownloadBudgetTicks >= 100 )
+ 	{
+-		uint32_t Downloaders = 0;
++		m_DownloadCounter = 0;
++		m_DownloadBudgetTicks = GetTicks( );
++	}
+ 
+-                for( vector<CGamePlayer *> :: iterator i = m_Players.begin( ); i != m_Players.end( ); ++i )
++	if( !m_GameLoading && !m_GameLoaded && m_Map && GetTicks( ) - m_LastDownloadTicks >= 20 )
++	{
++		uint32_t MapSize = UTIL_ByteArrayToUInt32( m_Map->GetMapSize( ), false );
++		string *MapData = m_Map->GetMapData( );
++
++		if( MapSize > 0 && MapData && MapData->size( ) == MapSize )
+ 		{
+-			if( (*i)->GetDownloadStarted( ) && !(*i)->GetDownloadFinished( ) )
++			vector<CGamePlayer *> ActiveDownloaders;
++
++			for( vector<CGamePlayer *> :: iterator i = m_Players.begin( ); i != m_Players.end( ); ++i )
+ 			{
+-				++Downloaders;
++				if( (*i)->GetDownloadStarted( ) && !(*i)->GetDownloadFinished( ) )
++				{
++					ActiveDownloaders.push_back( *i );
+ 
+-				if( m_GHost->m_MaxDownloaders > 0 && Downloaders > m_GHost->m_MaxDownloaders )
+-					break;
++					if( m_GHost->m_MaxDownloaders > 0 && ActiveDownloaders.size( ) >= m_GHost->m_MaxDownloaders )
++						break;
++				}
++			}
+ 
+-				// send up to 100 pieces of the map at once so that the download goes faster
+-				// if we wait for each MAPPART packet to be acknowledged by the client it'll take a long time to download
+-				// this is because we would have to wait the round trip time (the ping time) between sending every 1442 bytes of map data
+-				// doing it this way allows us to send at least 140 KB in each round trip interval which is much more reasonable
+-				// the theoretical throughput is [140 KB * 1000 / ping] in KB/sec so someone with 100 ping (round trip ping, not LC ping) could download at 1400 KB/sec
+-				// note: this creates a queue of map data which clogs up the connection when the client is on a slower connection (e.g. dialup)
+-				// in this case any changes to the lobby are delayed by the amount of time it takes to send the queued data (i.e. 140 KB, which could be 30 seconds or more)
+-				// for example, players joining and leaving, slot changes, chat messages would all appear to happen much later for the low bandwidth player
+-				// note: the throughput is also limited by the number of times this code is executed each second
+-				// e.g. if we send the maximum amount (140 KB) 10 times per second the theoretical throughput is 1400 KB/sec
+-				// therefore the maximum throughput is 1400 KB/sec regardless of ping and this value slowly diminishes as the player's ping increases
+-				// in addition to this, the throughput is limited by the configuration value bot_maxdownloadspeed
+-				// in summary: the actual throughput is MIN( 140 * 1000 / ping, 1400, bot_maxdownloadspeed ) in KB/sec assuming only one player is downloading the map
+-
+-				uint32_t MapSize = UTIL_ByteArrayToUInt32( m_Map->GetMapSize( ), false );
+-
+-				while( (*i)->GetLastMapPartSent( ) < (*i)->GetLastMapPartAcked( ) + 1442 * 100 && (*i)->GetLastMapPartSent( ) < MapSize )
++			if( !ActiveDownloaders.empty( ) )
++			{
++				uint64_t budgetBytes = 0;
++				if( m_GHost->m_MaxDownloadSpeed > 0 )
+ 				{
+-					if( (*i)->GetLastMapPartSent( ) == 0 )
++					budgetBytes = ( (uint64_t)m_GHost->m_MaxDownloadSpeed * 1024ULL ) / 10ULL;
++					if( budgetBytes < 1442ULL )
++						budgetBytes = 1442ULL;
++				}
++
++				const uint32_t windowBytes = 1442U * 256U;		// ~369 KiB in-flight window per client
++				const size_t socketQueueCap = 262144;			// 256 KiB per-socket queue cap (protects pings)
++				const uint32_t chunksPerTurn = 16;
++				const size_t count = ActiveDownloaders.size( );
++				size_t startIdx = m_DownloadRoundRobin % count;
++
++				for( uint32_t pass = 0; pass < 64; ++pass )
++				{
++					bool sentAny = false;
++
++					for( size_t offset = 0; offset < count; ++offset )
+ 					{
+-						// overwrite the "started download ticks" since this is the first time we've sent any map data to the player
+-						// prior to this we've only determined if the player needs to download the map but it's possible we could have delayed sending any data due to download limits
++						CGamePlayer *player = ActiveDownloaders[( startIdx + offset ) % count];
+ 
+-						(*i)->SetStartedDownloadingTicks( GetTicks( ) );
+-					}
++						for( uint32_t turn = 0; turn < chunksPerTurn; ++turn )
++						{
++							if( budgetBytes > 0 && (uint64_t)m_DownloadCounter >= budgetBytes )
++								break;
+ 
+-					// limit the download speed if we're sending too much data
+-					// the download counter is the # of map bytes downloaded in the last second (it's reset once per second)
++							uint32_t sent = player->GetLastMapPartSent( );
++							uint32_t acked = player->GetLastMapPartAcked( );
+ 
+-					if( m_GHost->m_MaxDownloadSpeed > 0 && m_DownloadCounter > m_GHost->m_MaxDownloadSpeed * 1024 )
+-						break;
++							if( sent >= MapSize || sent >= acked + windowBytes )
++								break;
++
++							if( player->GetSocket( ) && player->GetSocket( )->GetSendQueueSize( ) >= socketQueueCap )
++								break;
++
++							if( sent == 0 )
++								player->SetStartedDownloadingTicks( GetTicks( ) );
++
++							uint32_t chunkCRC = 0;
++							if( m_Map->GetMapPartCRC( sent, chunkCRC ) )
++								Send( player, m_Protocol->SEND_W3GS_MAPPART( GetHostPID( ), player->GetPID( ), sent, MapData, chunkCRC ) );
++							else
++								Send( player, m_Protocol->SEND_W3GS_MAPPART( GetHostPID( ), player->GetPID( ), sent, MapData ) );
++
++							uint32_t nextSent = sent + 1442;
++							if( nextSent > MapSize )
++								nextSent = MapSize;
+ 
+-					Send( *i, m_Protocol->SEND_W3GS_MAPPART( GetHostPID( ), (*i)->GetPID( ), (*i)->GetLastMapPartSent( ), m_Map->GetMapData( ) ) );
+-					(*i)->SetLastMapPartSent( (*i)->GetLastMapPartSent( ) + 1442 );
+-					m_DownloadCounter += 1442;
++							player->SetLastMapPartSent( nextSent );
++							m_DownloadCounter += ( nextSent - sent );
++							sentAny = true;
++						}
++
++						if( budgetBytes > 0 && (uint64_t)m_DownloadCounter >= budgetBytes )
++							break;
++					}
++
++					if( !sentAny || ( budgetBytes > 0 && (uint64_t)m_DownloadCounter >= budgetBytes ) )
++						break;
+ 				}
++
++				m_DownloadRoundRobin = (uint32_t)( ( startIdx + 1 ) % count );
+ 			}
+ 		}
+ 
+@@ -584,14 +717,22 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
  		}
  	}
  
@@ -605,7 +749,7 @@ index 121bc52..f2ab5d0 100644
  	// countdown every 500 ms
  
  	if( m_CountDownStarted && GetTicks( ) - m_LastCountDownTicks >= 500 )
-@@ -602,8 +705,10 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
+@@ -602,8 +743,10 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
  			// this sometimes resulted in a countdown of e.g. "6 5 3 2 1" during my testing which looks pretty dumb
  			// doing it this way ensures it's always "5 4 3 2 1" but each interval might not be *exactly* the same length
  
@@ -617,7 +761,7 @@ index 121bc52..f2ab5d0 100644
  		}
  		else if( !m_GameLoading && !m_GameLoaded )
  			EventGameStarted( );
-@@ -613,7 +718,7 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
+@@ -613,7 +756,7 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
  
  	// check if the lobby is "abandoned" and needs to be closed since it will never start
  
@@ -626,7 +770,7 @@ index 121bc52..f2ab5d0 100644
  	{
  		// check if there's a player with reserved status in the game
  
-@@ -921,7 +1026,7 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
+@@ -921,7 +1064,7 @@ bool CBaseGame :: Update( void *fd, void *send_fd )
  
  	// start the gameover timer if there's only one player left
  
@@ -635,7 +779,7 @@ index 121bc52..f2ab5d0 100644
  	{
  		CONSOLE_Print( "[GAME: " + m_GameName + "] gameover timer started (one player left)" );
  		m_GameOverTime = GetTime( );
-@@ -1299,6 +1404,8 @@ void CBaseGame :: SendAllActions( )
+@@ -1299,6 +1442,8 @@ void CBaseGame :: SendAllActions( )
  
  void CBaseGame :: SendWelcomeMessage( CGamePlayer *player )
  {
@@ -644,7 +788,7 @@ index 121bc52..f2ab5d0 100644
  	// read from motd.txt if available (thanks to zeeg for this addition)
  
  	ifstream in;
-@@ -1383,6 +1490,11 @@ void CBaseGame :: SendEndMessage( )
+@@ -1383,6 +1528,11 @@ void CBaseGame :: SendEndMessage( )
  
  void CBaseGame :: EventPlayerDeleted( CGamePlayer *player )
  {
@@ -656,7 +800,7 @@ index 121bc52..f2ab5d0 100644
  	CONSOLE_Print( "[GAME: " + m_GameName + "] deleting player [" + player->GetName( ) + "]: " + player->GetLeftReason( ) );
  
  	// remove any queued spoofcheck messages for this player
-@@ -1609,8 +1721,48 @@ void CBaseGame :: EventPlayerDisconnectConnectionClosed( CGamePlayer *player )
+@@ -1609,8 +1759,48 @@ void CBaseGame :: EventPlayerDisconnectConnectionClosed( CGamePlayer *player )
  		OpenSlot( GetSIDFromPID( player->GetPID( ) ), false );
  }
  
@@ -705,7 +849,7 @@ index 121bc52..f2ab5d0 100644
  	// check if the new player's name is empty or too long
  
  	if( joinPlayer->GetName( ).empty( ) || joinPlayer->GetName( ).size( ) > 15 )
-@@ -1642,37 +1794,14 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
+@@ -1642,37 +1832,14 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
  		return;
  	}
  
@@ -749,7 +893,7 @@ index 121bc52..f2ab5d0 100644
  
  	// check if the new player's name is banned but only if bot_banmethod is not 0
  	// this is because if bot_banmethod is 0 and we announce the ban here it's possible for the player to be rejected later because the game is full
-@@ -1811,13 +1940,13 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
+@@ -1811,13 +1978,13 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
  	{
  		// try to find an empty slot
  
@@ -765,7 +909,7 @@ index 121bc52..f2ab5d0 100644
  
  			if( SID != 255 )
  			{
-@@ -1843,11 +1972,11 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
+@@ -1843,11 +2010,11 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
  			// the owner player is trying to join the game but it's full and we couldn't even find a reserved slot, kick the player in the lowest numbered slot
  			// updated this to try to find a player slot so that we don't end up kicking a computer
  
@@ -779,7 +923,7 @@ index 121bc52..f2ab5d0 100644
  				{
  					SID = i;
  					break;
-@@ -1931,6 +2060,7 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
+@@ -1931,6 +2098,7 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
  		Player->SetSpoofed( true );
  
  	Player->SetWhoisShouldBeSent( m_GHost->m_SpoofChecks == 1 || ( m_GHost->m_SpoofChecks == 2 && AnyAdminCheck ) );
@@ -787,7 +931,7 @@ index 121bc52..f2ab5d0 100644
  	m_Players.push_back( Player );
  	potential->SetSocket( NULL );
  	potential->SetDeleteMe( true );
-@@ -1939,7 +2069,14 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
+@@ -1939,7 +2107,14 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
  		m_Slots[SID] = EnforceSlot;
  	else
  	{
@@ -803,7 +947,7 @@ index 121bc52..f2ab5d0 100644
  			m_Slots[SID] = CGameSlot( Player->GetPID( ), 255, SLOTSTATUS_OCCUPIED, 0, m_Slots[SID].GetTeam( ), m_Slots[SID].GetColour( ), m_Slots[SID].GetRace( ) );
  		else
  		{
-@@ -1971,6 +2108,8 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
+@@ -1971,6 +2146,8 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
  		}
  	}
  
@@ -812,7 +956,7 @@ index 121bc52..f2ab5d0 100644
  	// send slot info to the new player
  	// the SLOTINFOJOIN packet also tells the client their assigned PID and that the join was successful
  
-@@ -2083,6 +2222,8 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
+@@ -2083,6 +2260,8 @@ void CBaseGame :: EventPlayerJoined( CPotentialPlayer *potential, CIncomingJoinP
  
  void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CIncomingJoinPlayer *joinPlayer, double score )
  {
@@ -821,7 +965,7 @@ index 121bc52..f2ab5d0 100644
  	// this function is only called when matchmaking is enabled
  	// EventPlayerJoined will be called first in all cases
  	// if matchmaking is enabled EventPlayerJoined will start a database query to retrieve the player's score and keep the connection open while we wait
-@@ -2109,6 +2250,15 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
+@@ -2109,6 +2288,15 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
  		return;
  	}
  
@@ -837,7 +981,7 @@ index 121bc52..f2ab5d0 100644
  	// check if the new player's score is within the limits
  
  	if( score > -99999.0 && ( score < m_MinimumScore || score > m_MaximumScore ) )
-@@ -2121,7 +2271,7 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
+@@ -2121,7 +2309,7 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
  
  	// try to find an empty slot
  
@@ -846,7 +990,7 @@ index 121bc52..f2ab5d0 100644
  
  	// check if the player is an admin or root admin on any connected realm for determining reserved status
  	// we can't just use the spoof checked realm like in EventPlayerBotCommand because the player hasn't spoof checked yet
-@@ -2212,6 +2362,12 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
+@@ -2212,6 +2400,12 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
  			// kick the furthest player
  
  			SID = GetSIDFromPID( FurthestPlayer->GetPID( ) );
@@ -859,7 +1003,7 @@ index 121bc52..f2ab5d0 100644
  			FurthestPlayer->SetDeleteMe( true );
  
  			if( FurthestPlayer->GetScore( ) < -99999.0 )
-@@ -2272,6 +2428,12 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
+@@ -2272,6 +2466,12 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
  			// kick the lowest player
  
  			SID = GetSIDFromPID( LowestPlayer->GetPID( ) );
@@ -872,7 +1016,7 @@ index 121bc52..f2ab5d0 100644
  			LowestPlayer->SetDeleteMe( true );
  
  			if( LowestPlayer->GetScore( ) < -99999.0 )
-@@ -2307,44 +2469,6 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
+@@ -2307,44 +2507,6 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
  	if( GetNumPlayers( ) >= 11 )
  		DeleteVirtualHost( );
  
@@ -917,7 +1061,7 @@ index 121bc52..f2ab5d0 100644
  	CONSOLE_Print( "[GAME: " + m_GameName + "] player [" + joinPlayer->GetName( ) + "|" + potential->GetExternalIPString( ) + "] joined the game" );
  	CGamePlayer *Player = new CGamePlayer( potential, GetNewPID( ), JoinedRealm, joinPlayer->GetName( ), joinPlayer->GetInternalIP( ), false );
  
-@@ -2356,10 +2480,20 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
+@@ -2356,10 +2518,20 @@ void CBaseGame :: EventPlayerJoinedWithScore( CPotentialPlayer *potential, CInco
  
  	Player->SetWhoisShouldBeSent( m_GHost->m_SpoofChecks == 1 || ( m_GHost->m_SpoofChecks == 2 && AnyAdminCheck ) );
  	Player->SetScore( score );
@@ -939,7 +1083,7 @@ index 121bc52..f2ab5d0 100644
  
  	// send slot info to the new player
  	// the SLOTINFOJOIN packet also tells the client their assigned PID and that the join was successful
-@@ -2830,7 +2964,8 @@ void CBaseGame :: EventPlayerChatToHost( CGamePlayer *player, CIncomingChatPlaye
+@@ -2830,7 +3002,8 @@ void CBaseGame :: EventPlayerChatToHost( CGamePlayer *player, CIncomingChatPlaye
  
  			if( Message == "?trigger" )
  				SendChat( player, m_GHost->m_Language->CommandTrigger( string( 1, m_GHost->m_CommandTrigger ) ) );
@@ -949,7 +1093,7 @@ index 121bc52..f2ab5d0 100644
  			{
  				// extract the command trigger, the command, and the payload
  				// e.g. "!say hello world" -> command: "say", payload: "hello world"
-@@ -2879,12 +3014,34 @@ bool CBaseGame :: EventPlayerBotCommand( CGamePlayer *player, string command, st
+@@ -2879,12 +3052,34 @@ bool CBaseGame :: EventPlayerBotCommand( CGamePlayer *player, string command, st
  
  void CBaseGame :: EventPlayerChangeTeam( CGamePlayer *player, unsigned char team )
  {
@@ -985,7 +1129,7 @@ index 121bc52..f2ab5d0 100644
  	{
  		unsigned char oldSID = GetSIDFromPID( player->GetPID( ) );
  		unsigned char newSID = GetEmptySlot( team, player->GetPID( ) );
-@@ -2941,10 +3098,16 @@ void CBaseGame :: EventPlayerChangeTeam( CGamePlayer *player, unsigned char team
+@@ -2941,10 +3136,16 @@ void CBaseGame :: EventPlayerChangeTeam( CGamePlayer *player, unsigned char team
  			SendAllSlotInfo( );
  		}
  	}
@@ -1002,7 +1146,7 @@ index 121bc52..f2ab5d0 100644
  	// player is requesting a colour change
  
  	if( m_SaveGame )
-@@ -2971,6 +3134,7 @@ void CBaseGame :: EventPlayerChangeColour( CGamePlayer *player, unsigned char co
+@@ -2971,6 +3172,7 @@ void CBaseGame :: EventPlayerChangeColour( CGamePlayer *player, unsigned char co
  
  void CBaseGame :: EventPlayerChangeRace( CGamePlayer *player, unsigned char race )
  {
@@ -1010,7 +1154,7 @@ index 121bc52..f2ab5d0 100644
  	// player is requesting a race change
  
  	if( m_SaveGame )
-@@ -2996,6 +3160,7 @@ void CBaseGame :: EventPlayerChangeRace( CGamePlayer *player, unsigned char race
+@@ -2996,6 +3198,7 @@ void CBaseGame :: EventPlayerChangeRace( CGamePlayer *player, unsigned char race
  
  void CBaseGame :: EventPlayerChangeHandicap( CGamePlayer *player, unsigned char handicap )
  {
@@ -1018,7 +1162,33 @@ index 121bc52..f2ab5d0 100644
  	// player is requesting a handicap change
  
  	if( m_SaveGame )
-@@ -3164,9 +3329,92 @@ void CBaseGame :: EventGameRefreshed( string server )
+@@ -3071,7 +3274,13 @@ void CBaseGame :: EventPlayerMapSize( CGamePlayer *player, CIncomingMapSize *map
+ 						player->SetStartedDownloadingTicks( GetTicks( ) );
+ 					}
+ 					else
+-						player->SetLastMapPartAcked( mapSize->GetMapSize( ) );
++					{
++						uint32_t Acked = mapSize->GetMapSize( );
++						if( Acked > MapSize )
++							Acked = MapSize;
++						if( Acked > player->GetLastMapPartAcked( ) )
++							player->SetLastMapPartAcked( Acked );
++					}
+ 				}
+ 			}
+ 			else
+@@ -3096,8 +3305,8 @@ void CBaseGame :: EventPlayerMapSize( CGamePlayer *player, CIncomingMapSize *map
+ 		{
+ 			// calculate download rate
+ 
+-			float Seconds = (float)( GetTicks( ) - player->GetStartedDownloadingTicks( ) ) / 1000;
+-			float Rate = (float)MapSize / 1024 / Seconds;
++			float Seconds = (float)( GetTicks( ) - player->GetStartedDownloadingTicks( ) ) / 1000.0f;
++			float Rate = (float)MapSize / 1024.0f / ( Seconds < 0.001f ? 0.001f : Seconds );
+ 			CONSOLE_Print( "[GAME: " + m_GameName + "] map download finished for player [" + player->GetName( ) + "] in " + UTIL_ToString( Seconds, 1 ) + " seconds" );
+ 			SendAllChat( m_GHost->m_Language->PlayerDownloadedTheMap( player->GetName( ), UTIL_ToString( Seconds, 1 ), UTIL_ToString( Rate, 1 ) ) );
+ 			player->SetDownloadFinished( true );
+@@ -3164,9 +3373,92 @@ void CBaseGame :: EventGameRefreshed( string server )
  	}
  }
  
@@ -1112,7 +1282,7 @@ index 121bc52..f2ab5d0 100644
  
  	// encode the HCL command string in the slot handicaps
  	// here's how it works:
-@@ -3212,7 +3460,11 @@ void CBaseGame :: EventGameStarted( )
+@@ -3212,7 +3504,11 @@ void CBaseGame :: EventGameStarted( )
  
  					unsigned char HandicapIndex = ( m_Slots[CurrentSlot].GetHandicap( ) - 50 ) / 10;
  					unsigned char CharIndex = HCLChars.find( *si );
@@ -1125,7 +1295,7 @@ index 121bc52..f2ab5d0 100644
  				}
  
  				SendAllSlotInfo( );
-@@ -3234,9 +3486,25 @@ void CBaseGame :: EventGameStarted( )
+@@ -3234,9 +3530,25 @@ void CBaseGame :: EventGameStarted( )
  	if( m_SlotInfoChanged )
  		SendAllSlotInfo( );
  
@@ -1152,7 +1322,7 @@ index 121bc52..f2ab5d0 100644
  
  	// since we use a fake countdown to deal with leavers during countdown the COUNTDOWN_START and COUNTDOWN_END packets are sent in quick succession
  	// send a start countdown packet
-@@ -3635,7 +3903,7 @@ unsigned char CBaseGame :: GetHostPID( )
+@@ -3635,7 +3947,7 @@ unsigned char CBaseGame :: GetHostPID( )
  	return 255;
  }
  
@@ -1161,7 +1331,7 @@ index 121bc52..f2ab5d0 100644
  {
  	if( m_Slots.size( ) > 255 )
  		return 255;
-@@ -3662,7 +3930,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
+@@ -3662,7 +3974,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
  
                  for( unsigned char i = 0; i < m_Slots.size( ); ++i )
  		{
@@ -1170,7 +1340,7 @@ index 121bc52..f2ab5d0 100644
  				return i;
  		}
  
-@@ -3672,7 +3940,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
+@@ -3672,7 +3984,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
  
                          for( unsigned char i = 0; i < m_Slots.size( ); ++i )
  			{
@@ -1179,7 +1349,7 @@ index 121bc52..f2ab5d0 100644
  					return i;
  			}
  
-@@ -3686,7 +3954,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
+@@ -3686,7 +3998,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
  			{
  				CGamePlayer *Player = GetPlayerFromSID( i );
  
@@ -1188,7 +1358,7 @@ index 121bc52..f2ab5d0 100644
  				{
  					LeastDownloaded = m_Slots[i].GetDownloadStatus( );
  					LeastSID = i;
-@@ -3702,7 +3970,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
+@@ -3702,7 +4014,7 @@ unsigned char CBaseGame :: GetEmptySlot( bool reserved )
  			{
  				CGamePlayer *Player = GetPlayerFromSID( i );
  
@@ -1197,7 +1367,7 @@ index 121bc52..f2ab5d0 100644
  					return i;
  			}
  		}
-@@ -3772,10 +4040,12 @@ unsigned char CBaseGame :: GetEmptySlot( unsigned char team, unsigned char PID )
+@@ -3772,10 +4084,12 @@ unsigned char CBaseGame :: GetEmptySlot( unsigned char team, unsigned char PID )
  
  void CBaseGame :: SwapSlots( unsigned char SID1, unsigned char SID2 )
  {
@@ -1210,7 +1380,7 @@ index 121bc52..f2ab5d0 100644
  
  		if( m_Map->GetMapOptions( ) & MAPOPT_FIXEDPLAYERSETTINGS )
  		{
-@@ -3798,12 +4068,16 @@ void CBaseGame :: SwapSlots( unsigned char SID1, unsigned char SID2 )
+@@ -3798,12 +4112,16 @@ void CBaseGame :: SwapSlots( unsigned char SID1, unsigned char SID2 )
  			m_Slots[SID2] = Slot1;
  		}
  
@@ -1227,7 +1397,7 @@ index 121bc52..f2ab5d0 100644
  	if( SID < m_Slots.size( ) )
  	{
  		if( kick )
-@@ -3819,13 +4093,20 @@ void CBaseGame :: OpenSlot( unsigned char SID, bool kick )
+@@ -3819,13 +4137,20 @@ void CBaseGame :: OpenSlot( unsigned char SID, bool kick )
  		}
  
  		CGameSlot Slot = m_Slots[SID];
@@ -1249,7 +1419,7 @@ index 121bc52..f2ab5d0 100644
  	if( SID < m_Slots.size( ) )
  	{
  		if( kick )
-@@ -3848,6 +4129,7 @@ void CBaseGame :: CloseSlot( unsigned char SID, bool kick )
+@@ -3848,6 +4173,7 @@ void CBaseGame :: CloseSlot( unsigned char SID, bool kick )
  
  void CBaseGame :: ComputerSlot( unsigned char SID, unsigned char skill, bool kick )
  {
@@ -1257,7 +1427,7 @@ index 121bc52..f2ab5d0 100644
  	if( SID < m_Slots.size( ) && skill < 3 )
  	{
  		if( kick )
-@@ -3863,15 +4145,18 @@ void CBaseGame :: ComputerSlot( unsigned char SID, unsigned char skill, bool kic
+@@ -3863,15 +4189,18 @@ void CBaseGame :: ComputerSlot( unsigned char SID, unsigned char skill, bool kic
  		}
  
  		CGameSlot Slot = m_Slots[SID];
@@ -1277,7 +1447,7 @@ index 121bc52..f2ab5d0 100644
  		// make sure the requested colour isn't already taken
  
  		bool Taken = false;
-@@ -3895,6 +4180,7 @@ void CBaseGame :: ColourSlot( unsigned char SID, unsigned char colour )
+@@ -3895,6 +4224,7 @@ void CBaseGame :: ColourSlot( unsigned char SID, unsigned char colour )
  
  			m_Slots[TakenSID].SetColour( m_Slots[SID].GetColour( ) );
  			m_Slots[SID].SetColour( colour );
@@ -1285,7 +1455,7 @@ index 121bc52..f2ab5d0 100644
  			SendAllSlotInfo( );
  		}
  		else if( !Taken )
-@@ -3902,6 +4188,7 @@ void CBaseGame :: ColourSlot( unsigned char SID, unsigned char colour )
+@@ -3902,6 +4232,7 @@ void CBaseGame :: ColourSlot( unsigned char SID, unsigned char colour )
  			// the requested colour isn't used by ANY slot
  
  			m_Slots[SID].SetColour( colour );
@@ -1293,7 +1463,7 @@ index 121bc52..f2ab5d0 100644
  			SendAllSlotInfo( );
  		}
  	}
-@@ -3909,6 +4196,7 @@ void CBaseGame :: ColourSlot( unsigned char SID, unsigned char colour )
+@@ -3909,6 +4240,7 @@ void CBaseGame :: ColourSlot( unsigned char SID, unsigned char colour )
  
  void CBaseGame :: OpenAllSlots( )
  {
@@ -1301,7 +1471,7 @@ index 121bc52..f2ab5d0 100644
  	bool Changed = false;
  
          for( vector<CGameSlot> :: iterator i = m_Slots.begin( ); i != m_Slots.end( ); ++i )
-@@ -3926,6 +4214,7 @@ void CBaseGame :: OpenAllSlots( )
+@@ -3926,6 +4258,7 @@ void CBaseGame :: OpenAllSlots( )
  
  void CBaseGame :: CloseAllSlots( )
  {
@@ -1309,7 +1479,7 @@ index 121bc52..f2ab5d0 100644
  	bool Changed = false;
  
          for( vector<CGameSlot> :: iterator i = m_Slots.begin( ); i != m_Slots.end( ); ++i )
-@@ -3943,6 +4232,7 @@ void CBaseGame :: CloseAllSlots( )
+@@ -3943,6 +4276,7 @@ void CBaseGame :: CloseAllSlots( )
  
  void CBaseGame :: ShuffleSlots( )
  {
@@ -1317,7 +1487,7 @@ index 121bc52..f2ab5d0 100644
  	// we only want to shuffle the player slots
  	// that means we need to prevent this function from shuffling the open/closed/computer slots too
  	// so we start by copying the player slots to a temporary vector
-@@ -4102,6 +4392,8 @@ vector<unsigned char> CBaseGame :: BalanceSlotsRecursive( vector<unsigned char>
+@@ -4102,6 +4436,8 @@ vector<unsigned char> CBaseGame :: BalanceSlotsRecursive( vector<unsigned char>
  
  void CBaseGame :: BalanceSlots( )
  {
@@ -1326,7 +1496,7 @@ index 121bc52..f2ab5d0 100644
  	if( !( m_Map->GetMapOptions( ) & MAPOPT_FIXEDPLAYERSETTINGS ) )
  	{
  		CONSOLE_Print( "[GAME: " + m_GameName + "] error balancing slots - can't balance slots without fixed player settings" );
-@@ -4276,6 +4568,7 @@ void CBaseGame :: AddToSpoofed( string server, string name, bool sendMessage )
+@@ -4276,6 +4612,7 @@ void CBaseGame :: AddToSpoofed( string server, string name, bool sendMessage )
  
  void CBaseGame :: AddToReserved( string name )
  {
@@ -1334,7 +1504,7 @@ index 121bc52..f2ab5d0 100644
  	transform( name.begin( ), name.end( ), name.begin( ), (int(*)(int))tolower );
  
  	// check that the user is not already reserved
-@@ -4346,12 +4639,19 @@ void CBaseGame :: SaveGameData( )
+@@ -4346,12 +4683,19 @@ void CBaseGame :: SaveGameData( )
  
  void CBaseGame :: StartCountDown( bool force )
  {
@@ -1355,7 +1525,7 @@ index 121bc52..f2ab5d0 100644
  		}
  		else
  		{
-@@ -4431,24 +4731,113 @@ void CBaseGame :: StartCountDown( bool force )
+@@ -4431,24 +4775,124 @@ void CBaseGame :: StartCountDown( bool force )
  			if( StillDownloading.empty( ) && NotSpoofChecked.empty( ) && NotPinged.empty( ) )
  			{
  				m_CountDownStarted = true;
@@ -1393,6 +1563,7 @@ index 121bc52..f2ab5d0 100644
 +{
 +    if(m_CountDownStarted || m_GameLoading || m_GameLoaded || m_Exiting || m_SaveGame) return;
 +    uint64_t now=NativeMonotonicMS(), interval=(uint64_t)m_GHost->m_LobbyMessageInterval*1000;
++    uint64_t help_interval=(uint64_t)m_GHost->m_HelpMessageInterval*1000;
 +    if(!now) return;
 +    if(m_NativeGameplay.VoteEnabled && !m_NativeVoteReminderDueMS)
 +    {
@@ -1400,14 +1571,14 @@ index 121bc52..f2ab5d0 100644
 +        if(m_NativeVoteReminderLastSentMS && m_NativeVoteReminderDueMS<m_NativeVoteReminderLastSentMS+interval)
 +            m_NativeVoteReminderDueMS=m_NativeVoteReminderLastSentMS+interval;
 +    }
-+    if(!m_NativeHelpReminderDueMS)
++    if(!m_NativeHelpReminderDueMS && help_interval==interval)
 +    {
 +        m_NativeHelpReminderDueMS=now+(m_NativeGameplay.VoteEnabled ? 7000 : 3500);
-+        if(m_NativeHelpReminderLastMS && m_NativeHelpReminderDueMS<m_NativeHelpReminderLastMS+interval)
-+            m_NativeHelpReminderDueMS=m_NativeHelpReminderLastMS+interval;
++        if(m_NativeHelpReminderLastMS && m_NativeHelpReminderDueMS<m_NativeHelpReminderLastMS+help_interval)
++            m_NativeHelpReminderDueMS=m_NativeHelpReminderLastMS+help_interval;
 +    }
 +}
-+
+ 
 +void CBaseGame :: UpdateNativeVoteReminder( )
 +{
 +    if(m_Exiting || m_SaveGame)
@@ -1453,15 +1624,25 @@ index 121bc52..f2ab5d0 100644
 +    else m_NativeVoteReminderDueMS=0;
 +    bool help=m_GameLoaded || lobby;
 +    if(!help) { m_NativeHelpReminderDueMS=0; return; }
-+    if(!m_NativeHelpReminderDueMS && (m_GameLoaded || !NativeAutoStartPlayers()))
-+        m_NativeHelpReminderDueMS=m_NativeHelpReminderLastMS ? m_NativeHelpReminderLastMS+interval : now+interval+(lobby && m_NativeGameplay.VoteEnabled ? 3500 : 0);
++    uint64_t help_interval=(uint64_t)m_GHost->m_HelpMessageInterval*1000;
++    if(!m_NativeHelpReminderDueMS)
++    {
++        if(m_GameLoaded)
++            m_NativeHelpReminderDueMS=(m_NativeHelpReminderLastMS ? m_NativeHelpReminderLastMS : now)+help_interval;
++        else if(!NativeAutoStartPlayers() || help_interval!=interval)
++        {
++            uint64_t help_base=m_NativeHelpReminderLastMS ? m_NativeHelpReminderLastMS : (m_NativeLobbyMessageStartedMS ? m_NativeLobbyMessageStartedMS : now);
++            uint64_t stagger=(!m_NativeHelpReminderLastMS && m_NativeGameplay.VoteEnabled) ? (NativeAutoStartPlayers() ? 7000 : 3500) : 0;
++            m_NativeHelpReminderDueMS=help_base+help_interval+stagger;
++        }
++    }
 +    if(m_NativeHelpReminderDueMS && now>=m_NativeHelpReminderDueMS)
 +    {
 +        m_NativeHelpReminderDueMS=0; m_NativeHelpReminderLastMS=now;
 +        if(humans) SendAllChat("Type !help to see available server commands.");
 +    }
 +}
- 
++
 +void CBaseGame :: StartCountDownAuto( bool requireSpoofChecks, bool periodic )
 +{
 +	if( !NativeAutoStartPlayers( ) ) return;
@@ -1479,7 +1660,7 @@ index 121bc52..f2ab5d0 100644
  		// check if everyone has the map
  
  		string StillDownloading;
-@@ -4522,14 +4911,19 @@ void CBaseGame :: StartCountDownAuto( bool requireSpoofChecks )
+@@ -4522,14 +4966,19 @@ void CBaseGame :: StartCountDownAuto( bool requireSpoofChecks )
  
  		if( StillDownloading.empty( ) && NotSpoofChecked.empty( ) && NotPinged.empty( ) )
  		{
@@ -1500,7 +1681,7 @@ index 121bc52..f2ab5d0 100644
  	// disconnect every player and set their left reason to the passed string
  	// we use this function when we want the code in the Update function to run before the destructor (e.g. saving players to the database)
  	// therefore calling this function when m_GameLoading || m_GameLoaded is roughly equivalent to setting m_Exiting = true
-@@ -4581,6 +4975,7 @@ void CBaseGame :: DeleteVirtualHost( )
+@@ -4581,6 +5030,7 @@ void CBaseGame :: DeleteVirtualHost( )
  
  void CBaseGame :: CreateFakePlayer( )
  {
@@ -1508,7 +1689,7 @@ index 121bc52..f2ab5d0 100644
  	if( m_FakePlayerPID != 255 )
  		return;
  
-@@ -4605,6 +5000,7 @@ void CBaseGame :: CreateFakePlayer( )
+@@ -4605,6 +5055,7 @@ void CBaseGame :: CreateFakePlayer( )
  
  void CBaseGame :: DeleteFakePlayer( )
  {
@@ -1516,7 +1697,7 @@ index 121bc52..f2ab5d0 100644
  	if( m_FakePlayerPID == 255 )
  		return;
  
-@@ -4618,3 +5014,618 @@ void CBaseGame :: DeleteFakePlayer( )
+@@ -4618,3 +5069,618 @@ void CBaseGame :: DeleteFakePlayer( )
  	SendAllSlotInfo( );
  	m_FakePlayerPID = 255;
  }
@@ -1801,7 +1982,7 @@ index 121bc52..f2ab5d0 100644
 +{
 +	if( m_NativeRefreshSID != 255 )
 +	{
-+		if( m_Exiting || m_GameLoading || m_GameLoaded || m_CountDownStarted || m_VoteActive || !m_Potentials.empty( ) ) RestoreNativeRefresh( );
++		if( m_Exiting || m_GameLoading || m_GameLoaded || m_CountDownStarted || m_VoteActive || !m_Potentials.empty( ) || IsDownloading( ) ) RestoreNativeRefresh( );
 +		else if( GetTicks( ) - m_NativeRefreshTicks >= 1000 ) RestoreNativeRefresh( true, true );
 +	}
 +	ReconcileNativeAI( );
@@ -2051,7 +2232,7 @@ index 121bc52..f2ab5d0 100644
 +bool CBaseGame :: NativeRefresh( )
 +{
 +	uint64_t now = NativeMonotonicMS( );
-+	if( m_NativeRefreshSID != 255 || !m_Potentials.empty( ) || m_Exiting || m_GameLoading || m_GameLoaded || m_CountDownStarted || m_VoteActive || m_SaveGame || !m_EnforceSlots.empty( ) || m_GameState != GAME_PUBLIC ||
++	if( m_NativeRefreshSID != 255 || !m_Potentials.empty( ) || m_Exiting || m_GameLoading || m_GameLoaded || m_CountDownStarted || m_VoteActive || m_SaveGame || !m_EnforceSlots.empty( ) || m_GameState != GAME_PUBLIC || IsDownloading( ) ||
 +		( m_GHost->m_NativeRefreshStartedMS && now - m_GHost->m_NativeRefreshStartedMS < 10000 ) || m_GHost->m_NativeRefreshSequence == UINT64_MAX )
 +	{ ++m_GHost->m_NativeRefreshSkipped; return false; }
 +	vector<CGameSlot> original = m_Map->GetSlots( );
@@ -2136,10 +2317,23 @@ index 121bc52..f2ab5d0 100644
 +		",\"host_counter\":" + UTIL_ToString( m_HostCounter & 0x0FFFFFFF ) + ",\"loading\":" + ( m_GameLoading ? "true" : "false" ) + catalog;
 +}
 diff --git a/ghost/game_base.h b/ghost/game_base.h
-index ed6c35a..37ba5c8 100644
+index ed6c35a..419b495 100644
 --- a/ghost/game_base.h
 +++ b/ghost/game_base.h
-@@ -117,13 +117,54 @@ protected:
+@@ -89,8 +89,10 @@ protected:
+ 	uint32_t m_LastPingTime;						// GetTime when the last ping was sent
+ 	uint32_t m_LastRefreshTime;						// GetTime when the last game refresh was sent
+ 	uint32_t m_LastDownloadTicks;					// GetTicks when the last map download cycle was performed
+-	uint32_t m_DownloadCounter;						// # of map bytes downloaded in the last second
+-	uint32_t m_LastDownloadCounterResetTicks;		// GetTicks when the download counter was last reset
++	uint32_t m_DownloadCounter;						// # of map bytes sent in the current 100ms pacing window
++	uint32_t m_LastDownloadCounterResetTicks;		// GetTicks when slot info sync timer was last reset
++	uint32_t m_DownloadBudgetTicks;					// GetTicks when the 100ms download bandwidth budget was last reset
++	uint32_t m_DownloadRoundRobin;					// round-robin starting index across active downloaders
+ 	uint32_t m_LastAnnounceTime;					// GetTime when the last announce message was sent
+ 	uint32_t m_AnnounceInterval;					// how many seconds to wait between sending the m_AnnounceMessage
+ 	uint32_t m_LastAutoStartTime;					// the last time we tried to auto start the game
+@@ -117,13 +119,54 @@ protected:
  	bool m_RefreshRehosted;							// if we just rehosted and are waiting for confirmation that it was successful
  	bool m_MuteAll;									// if we should stop forwarding ingame chat messages targeted for all players or not
  	bool m_MuteLobby;								// if we should stop forwarding lobby chat messages
@@ -2194,7 +2388,7 @@ index ed6c35a..37ba5c8 100644
  	bool m_LocalAdminMessages;						// if local admin messages should be relayed or not
  
  public:
-@@ -151,10 +192,19 @@ public:
+@@ -151,10 +194,19 @@ public:
  	virtual bool GetGameLoaded( )					{ return m_GameLoaded; }
  	virtual bool GetLagging( )						{ return m_Lagging; }
  
@@ -2218,7 +2412,7 @@ index ed6c35a..37ba5c8 100644
  	virtual void SetMinimumScore( double nMinimumScore )				{ m_MinimumScore = nMinimumScore; }
  	virtual void SetMaximumScore( double nMaximumScore )				{ m_MaximumScore = nMaximumScore; }
  	virtual void SetRefreshError( bool nRefreshError )					{ m_RefreshError = nRefreshError; }
-@@ -171,6 +221,43 @@ public:
+@@ -171,6 +223,43 @@ public:
  
  	// processing functions
  
@@ -2262,7 +2456,7 @@ index ed6c35a..37ba5c8 100644
  	virtual unsigned int SetFD( void *fd, void *send_fd, int *nfds );
  	virtual bool Update( void *fd, void *send_fd );
  	virtual void UpdatePost( void *send_fd );
-@@ -242,7 +329,7 @@ public:
+@@ -242,7 +331,7 @@ public:
  	virtual BYTEARRAY GetPIDs( );
  	virtual BYTEARRAY GetPIDs( unsigned char excludePID );
  	virtual unsigned char GetHostPID( );
@@ -2271,7 +2465,7 @@ index ed6c35a..37ba5c8 100644
  	virtual unsigned char GetEmptySlot( unsigned char team, unsigned char PID );
  	virtual void SwapSlots( unsigned char SID1, unsigned char SID2 );
  	virtual void OpenSlot( unsigned char SID, bool kick );
-@@ -262,7 +349,7 @@ public:
+@@ -262,7 +351,7 @@ public:
  	virtual bool IsGameDataSaved( );
  	virtual void SaveGameData( );
  	virtual void StartCountDown( bool force );
@@ -2280,8 +2474,299 @@ index ed6c35a..37ba5c8 100644
  	virtual void StopPlayers( string reason );
  	virtual void StopLaggers( string reason );
  	virtual void CreateVirtualHost( );
+diff --git a/ghost/gameplayer.cpp b/ghost/gameplayer.cpp
+index 81aad7a..5f1d6dd 100644
+--- a/ghost/gameplayer.cpp
++++ b/ghost/gameplayer.cpp
+@@ -86,6 +86,15 @@ bool CPotentialPlayer :: Update( void *fd )
+ 	// don't call DoSend here because some other players may not have updated yet and may generate a packet for this player
+ 	// also m_Socket may have been set to NULL during ProcessPackets but we're banking on the fact that m_DeleteMe has been set to true as well so it'll short circuit before dereferencing
+ 
++	// Disconnect idle unjoined connections so a single silent TCP peer cannot
++	// block empty-lobby rotation, lobby refresh, or countdown indefinitely.
++	if( !m_DeleteMe && m_Socket && !m_IncomingJoinPlayer && GetTime( ) - m_Socket->GetLastRecv( ) >= 15 )
++	{
++		m_Error = true;
++		m_ErrorString = "timed out waiting for join request";
++		return true;
++	}
++
+ 	return m_DeleteMe || m_Error || m_Socket->HasError( ) || !m_Socket->GetConnected( );
+ }
+ 
+@@ -97,43 +106,47 @@ void CPotentialPlayer :: ExtractPackets( )
+ 	// extract as many packets as possible from the socket's receive buffer and put them in the m_Packets queue
+ 
+ 	string *RecvBuffer = m_Socket->GetBytes( );
+-	BYTEARRAY Bytes = UTIL_CreateByteArray( (unsigned char *)RecvBuffer->c_str( ), RecvBuffer->size( ) );
++	const unsigned char *Data = reinterpret_cast<const unsigned char *>( RecvBuffer->data( ) );
++	size_t Size = RecvBuffer->size( );
++	size_t Offset = 0;
+ 
+ 	// a packet is at least 4 bytes so loop as long as the buffer contains 4 bytes
+ 
+-	while( Bytes.size( ) >= 4 )
++	while( Size - Offset >= 4 )
+ 	{
+-		if( Bytes[0] == W3GS_HEADER_CONSTANT || Bytes[0] == GPS_HEADER_CONSTANT )
+-		{
+-			// bytes 2 and 3 contain the length of the packet
++		unsigned char Header = Data[Offset];
+ 
+-			uint16_t Length = UTIL_ByteArrayToUInt16( Bytes, false, 2 );
++		if( Header == W3GS_HEADER_CONSTANT || Header == GPS_HEADER_CONSTANT )
++		{
++			uint16_t Length = (uint16_t)Data[Offset + 2] | ( (uint16_t)Data[Offset + 3] << 8 );
+ 
+ 			if( Length >= 4 )
+ 			{
+-				if( Bytes.size( ) >= Length )
++				if( Size - Offset >= Length )
+ 				{
+-					m_Packets.push( new CCommandPacket( Bytes[0], Bytes[1], BYTEARRAY( Bytes.begin( ), Bytes.begin( ) + Length ) ) );
+-					*RecvBuffer = RecvBuffer->substr( Length );
+-					Bytes = BYTEARRAY( Bytes.begin( ) + Length, Bytes.end( ) );
++					m_Packets.push( new CCommandPacket( Header, Data[Offset + 1], BYTEARRAY( Data + Offset, Data + Offset + Length ) ) );
++					Offset += Length;
+ 				}
+ 				else
+-					return;
++					break;
+ 			}
+ 			else
+ 			{
+ 				m_Error = true;
+ 				m_ErrorString = "received invalid packet from player (bad length)";
+-				return;
++				break;
+ 			}
+ 		}
+ 		else
+ 		{
+ 			m_Error = true;
+ 			m_ErrorString = "received invalid packet from player (bad header constant)";
+-			return;
++			break;
+ 		}
+ 	}
++
++	if( Offset > 0 )
++		RecvBuffer->erase( 0, Offset );
+ }
+ 
+ void CPotentialPlayer :: ProcessPackets( )
+@@ -342,47 +355,51 @@ void CGamePlayer :: ExtractPackets( )
+ 	// extract as many packets as possible from the socket's receive buffer and put them in the m_Packets queue
+ 
+ 	string *RecvBuffer = m_Socket->GetBytes( );
+-	BYTEARRAY Bytes = UTIL_CreateByteArray( (unsigned char *)RecvBuffer->c_str( ), RecvBuffer->size( ) );
++	const unsigned char *Data = reinterpret_cast<const unsigned char *>( RecvBuffer->data( ) );
++	size_t Size = RecvBuffer->size( );
++	size_t Offset = 0;
+ 
+ 	// a packet is at least 4 bytes so loop as long as the buffer contains 4 bytes
+ 
+-	while( Bytes.size( ) >= 4 )
++	while( Size - Offset >= 4 )
+ 	{
+-		if( Bytes[0] == W3GS_HEADER_CONSTANT || Bytes[0] == GPS_HEADER_CONSTANT )
+-		{
+-			// bytes 2 and 3 contain the length of the packet
++		unsigned char Header = Data[Offset];
+ 
+-			uint16_t Length = UTIL_ByteArrayToUInt16( Bytes, false, 2 );
++		if( Header == W3GS_HEADER_CONSTANT || Header == GPS_HEADER_CONSTANT )
++		{
++			uint16_t Length = (uint16_t)Data[Offset + 2] | ( (uint16_t)Data[Offset + 3] << 8 );
+ 
+ 			if( Length >= 4 )
+ 			{
+-				if( Bytes.size( ) >= Length )
++				if( Size - Offset >= Length )
+ 				{
+-					m_Packets.push( new CCommandPacket( Bytes[0], Bytes[1], BYTEARRAY( Bytes.begin( ), Bytes.begin( ) + Length ) ) );
++					m_Packets.push( new CCommandPacket( Header, Data[Offset + 1], BYTEARRAY( Data + Offset, Data + Offset + Length ) ) );
+ 
+-					if( Bytes[0] == W3GS_HEADER_CONSTANT )
+-                                                ++m_TotalPacketsReceived;
++					if( Header == W3GS_HEADER_CONSTANT )
++						++m_TotalPacketsReceived;
+ 
+-					*RecvBuffer = RecvBuffer->substr( Length );
+-					Bytes = BYTEARRAY( Bytes.begin( ) + Length, Bytes.end( ) );
++					Offset += Length;
+ 				}
+ 				else
+-					return;
++					break;
+ 			}
+ 			else
+ 			{
+ 				m_Error = true;
+ 				m_ErrorString = "received invalid packet from player (bad length)";
+-				return;
++				break;
+ 			}
+ 		}
+ 		else
+ 		{
+ 			m_Error = true;
+ 			m_ErrorString = "received invalid packet from player (bad header constant)";
+-			return;
++			break;
+ 		}
+ 	}
++
++	if( Offset > 0 )
++		RecvBuffer->erase( 0, Offset );
+ }
+ 
+ void CGamePlayer :: ProcessPackets( )
+@@ -478,6 +495,31 @@ void CGamePlayer :: ProcessPackets( )
+ 				MapSize = NULL;
+ 				break;
+ 
++			case CGameProtocol :: W3GS_MAPPARTOK:
++				if( m_DownloadStarted && !m_DownloadFinished )
++				{
++					uint32_t Acked = m_Protocol->RECEIVE_W3GS_MAPPARTOK( Packet->GetData( ) );
++
++					if( Acked > m_LastMapPartSent )
++						Acked = m_LastMapPartSent;
++
++					if( Acked > m_LastMapPartAcked )
++						m_LastMapPartAcked = Acked;
++				}
++
++				break;
++
++			case CGameProtocol :: W3GS_MAPPARTNOTOK:
++				if( m_DownloadStarted && !m_DownloadFinished && m_Protocol->RECEIVE_W3GS_MAPPARTNOTOK( Packet->GetData( ) ) )
++				{
++					// Rewind sending to the last verified chunk boundary for retransmission.
++					uint32_t Rewind = ( m_LastMapPartAcked / 1442 ) * 1442;
++					if( Rewind < m_LastMapPartSent )
++						m_LastMapPartSent = Rewind;
++				}
++
++				break;
++
+ 			case CGameProtocol :: W3GS_PONG_TO_HOST:
+ 				Pong = m_Protocol->RECEIVE_W3GS_PONG_TO_HOST( Packet->GetData( ) );
+ 
+diff --git a/ghost/gameprotocol.cpp b/ghost/gameprotocol.cpp
+index 391a10e..1eb15c6 100644
+--- a/ghost/gameprotocol.cpp
++++ b/ghost/gameprotocol.cpp
+@@ -264,7 +264,7 @@ uint32_t CGameProtocol :: RECEIVE_W3GS_MAPPARTOK( BYTEARRAY data )
+ 	// 1 byte					-> SenderPID
+ 	// 1 byte					-> ReceiverPID
+ 	// 4 bytes					-> ???
+-	// 4 bytes					-> MapSize
++	// 4 bytes					-> MapSize / ChunkOffset
+ 
+ 	if( ValidateLength( data ) && data.size( ) >= 14 )
+ 		return UTIL_ByteArrayToUInt32( data, false, 10 );
+@@ -272,6 +272,12 @@ uint32_t CGameProtocol :: RECEIVE_W3GS_MAPPARTOK( BYTEARRAY data )
+ 	return 0;
+ }
+ 
++bool CGameProtocol :: RECEIVE_W3GS_MAPPARTNOTOK( BYTEARRAY data )
++{
++	// 2 bytes -> Header, 2 bytes -> Length, 1 byte -> ToPID, 1 byte -> FromPID, 4 bytes -> Flag
++	return ValidateLength( data ) && data.size( ) >= 10;
++}
++
+ uint32_t CGameProtocol :: RECEIVE_W3GS_PONG_TO_HOST( BYTEARRAY data )
+ {
+ 	// DEBUG_Print( "RECEIVED W3GS_PONG_TO_HOST" );
+@@ -818,13 +824,36 @@ BYTEARRAY CGameProtocol :: SEND_W3GS_STARTDOWNLOAD( unsigned char fromPID )
+ }
+ 
+ BYTEARRAY CGameProtocol :: SEND_W3GS_MAPPART( unsigned char fromPID, unsigned char toPID, uint32_t start, string *mapData )
++{
++	if( !mapData || start >= mapData->size( ) )
++	{
++		CONSOLE_Print( "[GAMEPROTO] invalid parameters passed to SEND_W3GS_MAPPART" );
++		return BYTEARRAY( );
++	}
++
++	uint32_t End = start + 1442;
++	if( End > mapData->size( ) )
++		End = (uint32_t)mapData->size( );
++
++	uint32_t crc = m_GHost->m_CRC->FullCRC( (unsigned char *)mapData->data( ) + start, End - start );
++	return SEND_W3GS_MAPPART( fromPID, toPID, start, mapData, crc );
++}
++
++BYTEARRAY CGameProtocol :: SEND_W3GS_MAPPART( unsigned char fromPID, unsigned char toPID, uint32_t start, string *mapData, uint32_t precomputedCRC )
+ {
+ 	unsigned char Unknown[] = { 1, 0, 0, 0 };
+ 
+ 	BYTEARRAY packet;
+ 
+-	if( start < mapData->size( ) )
++	if( mapData && start < mapData->size( ) )
+ 	{
++		uint32_t End = start + 1442;
++
++		if( End > mapData->size( ) )
++			End = (uint32_t)mapData->size( );
++
++		uint32_t chunkLen = End - start;
++		packet.reserve( 18 + chunkLen );
+ 		packet.push_back( W3GS_HEADER_CONSTANT );				// W3GS header constant
+ 		packet.push_back( W3GS_MAPPART );						// W3GS_MAPPART
+ 		packet.push_back( 0 );									// packet length will be assigned later
+@@ -833,23 +862,10 @@ BYTEARRAY CGameProtocol :: SEND_W3GS_MAPPART( unsigned char fromPID, unsigned ch
+ 		packet.push_back( fromPID );							// from PID
+ 		UTIL_AppendByteArray( packet, Unknown, 4 );				// ???
+ 		UTIL_AppendByteArray( packet, start, false );			// start position
++		UTIL_AppendByteArray( packet, precomputedCRC, false );	// precomputed chunk CRC32
+ 
+-		// calculate end position (don't send more than 1442 map bytes in one packet)
+-
+-		uint32_t End = start + 1442;
+-
+-		if( End > mapData->size( ) )
+-			End = mapData->size( );
+-
+-		// calculate crc
+-
+-		BYTEARRAY crc32 = UTIL_CreateByteArray( m_GHost->m_CRC->FullCRC( (unsigned char *)mapData->c_str( ) + start, End - start ), false );
+-		UTIL_AppendByteArrayFast( packet, crc32 );
+-
+-		// map data
+-
+-		BYTEARRAY Data = UTIL_CreateByteArray( (unsigned char *)mapData->c_str( ) + start, End - start );
+-		UTIL_AppendByteArrayFast( packet, Data );
++		const unsigned char *ptr = reinterpret_cast<const unsigned char *>( mapData->data( ) ) + start;
++		packet.insert( packet.end( ), ptr, ptr + chunkLen );
+ 		AssignLength( packet );
+ 	}
+ 	else
+diff --git a/ghost/gameprotocol.h b/ghost/gameprotocol.h
+index 0e95e6f..7b9291b 100644
+--- a/ghost/gameprotocol.h
++++ b/ghost/gameprotocol.h
+@@ -115,6 +115,7 @@ public:
+ 	bool RECEIVE_W3GS_SEARCHGAME( BYTEARRAY data, unsigned char war3Version );
+ 	CIncomingMapSize *RECEIVE_W3GS_MAPSIZE( BYTEARRAY data, BYTEARRAY mapSize );
+ 	uint32_t RECEIVE_W3GS_MAPPARTOK( BYTEARRAY data );
++	bool RECEIVE_W3GS_MAPPARTNOTOK( BYTEARRAY data );
+ 	uint32_t RECEIVE_W3GS_PONG_TO_HOST( BYTEARRAY data );
+ 
+ 	// send functions
+@@ -140,6 +141,7 @@ public:
+ 	BYTEARRAY SEND_W3GS_MAPCHECK( string mapPath, BYTEARRAY mapSize, BYTEARRAY mapInfo, BYTEARRAY mapCRC, BYTEARRAY mapSHA1 );
+ 	BYTEARRAY SEND_W3GS_STARTDOWNLOAD( unsigned char fromPID );
+ 	BYTEARRAY SEND_W3GS_MAPPART( unsigned char fromPID, unsigned char toPID, uint32_t start, string *mapData );
++	BYTEARRAY SEND_W3GS_MAPPART( unsigned char fromPID, unsigned char toPID, uint32_t start, string *mapData, uint32_t precomputedCRC );
+ 	BYTEARRAY SEND_W3GS_INCOMING_ACTION2( queue<CIncomingAction *> actions );
+ 
+ 	// other functions
 diff --git a/ghost/ghost.cpp b/ghost/ghost.cpp
-index c723c77..51fc649 100644
+index c723c77..bc12f1b 100644
 --- a/ghost/ghost.cpp
 +++ b/ghost/ghost.cpp
 @@ -18,6 +18,8 @@
@@ -2406,7 +2891,7 @@ index c723c77..51fc649 100644
  	cout << message << endl;
  
  	// logging
-@@ -281,10 +310,23 @@ int main( int argc, char **argv )
+@@ -281,10 +310,24 @@ int main( int argc, char **argv )
  	else
  		CONSOLE_Print( "[GHOST] no log file specified, logging is disabled" );
  
@@ -2421,6 +2906,7 @@ index c723c77..51fc649 100644
 +#else
 +	struct sigaction StopAction = {};
 +	StopAction.sa_handler = SignalCatcher;
++	StopAction.sa_flags = SA_RESTART;
 +	sigemptyset( &StopAction.sa_mask );
 +	sigaddset( &StopAction.sa_mask, SIGINT );
 +	sigaddset( &StopAction.sa_mask, SIGTERM );
@@ -2433,7 +2919,7 @@ index c723c77..51fc649 100644
  
  #ifndef WIN32
  	// disable SIGPIPE since some systems like OS X don't define MSG_NOSIGNAL
-@@ -355,6 +397,8 @@ int main( int argc, char **argv )
+@@ -355,6 +398,8 @@ int main( int argc, char **argv )
  		// block for 50ms on all sockets - if you intend to perform any timed actions more frequently you should change this
  		// that said it's likely we'll loop more often than this due to there being data waiting on one of the sockets but there aren't any guarantees
  
@@ -2442,7 +2928,7 @@ index c723c77..51fc649 100644
  		if( gGHost->Update( 50000 ) )
  			break;
  	}
-@@ -391,6 +435,511 @@ int main( int argc, char **argv )
+@@ -391,6 +436,511 @@ int main( int argc, char **argv )
  // CGHost
  //
  
@@ -2954,7 +3440,7 @@ index c723c77..51fc649 100644
  CGHost :: CGHost( CConfig *CFG )
  {
  	m_UDPSocket = new CUDPSocket( );
-@@ -484,10 +1033,23 @@ CGHost :: CGHost( CConfig *CFG )
+@@ -484,10 +1034,23 @@ CGHost :: CGHost( CConfig *CFG )
  
  	m_Language = NULL;
  	m_Exiting = false;
@@ -2978,7 +3464,7 @@ index c723c77..51fc649 100644
  	m_AutoHostMaximumGames = CFG->GetInt( "autohost_maxgames", 0 );
  	m_AutoHostAutoStartPlayers = CFG->GetInt( "autohost_startplayers", 0 );
  	m_AutoHostGameName = CFG->GetString( "autohost_gamename", string( ) );
-@@ -688,6 +1250,85 @@ CGHost :: CGHost( CConfig *CFG )
+@@ -688,6 +1251,86 @@ CGHost :: CGHost( CConfig *CFG )
  #else
  	CONSOLE_Print( "[GHOST] GHost++ Version " + m_Version + " (without MySQL support)" );
  #endif
@@ -2986,6 +3472,7 @@ index c723c77..51fc649 100644
 +	m_LifecycleValid = true;
 +	m_LifecycleDirFD = -1;
 +	m_LifecycleDirDevice = m_LifecycleDirInode = 0;
++	m_LastIPCPollTicks = 0;
 +	if( !m_LifecycleDirectory.empty( ) )
 +	{
 +#ifndef WIN32
@@ -3031,7 +3518,7 @@ index c723c77..51fc649 100644
 +            else { fd=fd*10+(preloadFD[i]-'0'); if(fd>0x7fffffff) valid=false; }
 +        }
 +        if(fd<3) valid=false;
-+        if(valid) m_NativeStartupCatalog=NativeBuildBoundStartupCatalog(this,(int)fd,preloadDigest);
++        if(valid) m_NativeStartupCatalog=NativeBuildBoundStartupCatalog(this,(int)fd,preloadDigest,true);
 +        if(!m_NativeStartupCatalog || (!preloadDefaultDigest.empty() && !m_NativeStartupCatalog->DefaultMapMatches(this,preloadDefaultDigest)) || !m_NativeStartupCatalog->AttachIPC(this,preloadDirectory))
 +        {
 +            delete m_NativeStartupCatalog; m_NativeStartupCatalog=NULL;
@@ -3064,7 +3551,7 @@ index c723c77..51fc649 100644
  }
  
  CGHost :: ~CGHost( )
-@@ -707,10 +1348,15 @@ CGHost :: ~CGHost( )
+@@ -707,10 +1350,15 @@ CGHost :: ~CGHost( )
  
  	delete m_CurrentGame;
  	delete m_AdminGame;
@@ -3080,7 +3567,7 @@ index c723c77..51fc649 100644
  	delete m_DB;
  	delete m_DBLocal;
  
-@@ -725,11 +1371,57 @@ CGHost :: ~CGHost( )
+@@ -725,11 +1373,57 @@ CGHost :: ~CGHost( )
  	delete m_Map;
  	delete m_AdminMap;
  	delete m_AutoHostMap;
@@ -3138,7 +3625,46 @@ index c723c77..51fc649 100644
  	// todotodo: do we really want to shutdown if there's a database error? is there any way to recover from this?
  
  	if( m_DB->HasError( ) )
-@@ -972,6 +1664,7 @@ bool CGHost :: Update( long usecBlock )
+@@ -894,6 +1588,10 @@ bool CGHost :: Update( long usecBlock )
+ 			usecBlock = (*i)->GetNextTimedActionTicks( ) * 1000;
+ 	}
+ 
++	// Keep lobby map downloads responsive without busy-spinning while idle.
++	if( m_CurrentGame && m_CurrentGame->IsDownloading( ) && usecBlock > 10000 )
++		usecBlock = 10000;
++
+ 	// always block for at least 1ms just in case something goes wrong
+ 	// this prevents the bot from sucking up all the available CPU if a game keeps asking for immediate updates
+ 	// it's a bit ridiculous to include this check since, in theory, the bot is programmed well enough to never make this mistake
+@@ -906,17 +1604,19 @@ bool CGHost :: Update( long usecBlock )
+ 	tv.tv_sec = 0;
+ 	tv.tv_usec = usecBlock;
+ 
+-	struct timeval send_tv;
+-	send_tv.tv_sec = 0;
+-	send_tv.tv_usec = 0;
+-
++	// Unified select() monitors read readiness AND write readiness ONLY for
++	// sockets with queued send data (CTCPSocket::SetFD), eliminating 50ms
++	// read-only stalls during map downloads without busy-spinning when idle.
+ #ifdef WIN32
+-	select( 1, &fd, NULL, NULL, &tv );
+-	select( 1, NULL, &send_fd, NULL, &send_tv );
++	int SelectRC = select( 1, &fd, &send_fd, NULL, &tv );
+ #else
+-	select( nfds + 1, &fd, NULL, NULL, &tv );
+-	select( nfds + 1, NULL, &send_fd, NULL, &send_tv );
++	int SelectRC = select( nfds + 1, &fd, &send_fd, NULL, &tv );
+ #endif
++	if( SelectRC == SOCKET_ERROR )
++	{
++		FD_ZERO( &fd );
++		FD_ZERO( &send_fd );
++	}
+ 
+ 	if( NumFDs == 0 )
+ 	{
+@@ -972,6 +1672,7 @@ bool CGHost :: Update( long usecBlock )
  		{
  			CONSOLE_Print( "[GHOST] deleting game [" + (*i)->GetGameName( ) + "]" );
  			EventGameDeleted( *i );
@@ -3146,13 +3672,23 @@ index c723c77..51fc649 100644
  			delete *i;
  			i = m_Games.erase( i );
  		}
-@@ -1102,26 +1795,45 @@ bool CGHost :: Update( long usecBlock )
+@@ -1102,26 +1803,55 @@ bool CGHost :: Update( long usecBlock )
                  ++i;
  	}
  
 +	// Process at most one bounded catalog notification before autohost.
++	// Throttle filesystem IPC polling in the event loop to 100ms so high-rate
++	// packet/download ticks never spend syscalls walking the IPC directory.
 +	// On error PollIPC disables only new games; active matches continue.
-+	if( m_NativeStartupCatalog ) m_NativeStartupCatalog->PollIPC( this );
++	if( m_NativeStartupCatalog )
++	{
++		uint32_t nowTicks = GetTicks( );
++		if( m_LastIPCPollTicks == 0 || nowTicks - m_LastIPCPollTicks >= 100 )
++		{
++			m_LastIPCPollTicks = nowTicks;
++			m_NativeStartupCatalog->PollIPC( this );
++		}
++	}
 +
  	// autohost
  
@@ -3198,7 +3734,7 @@ index c723c77..51fc649 100644
  
  						if( m_AutoHostMatchMaking )
  						{
-@@ -1173,6 +1885,7 @@ bool CGHost :: Update( long usecBlock )
+@@ -1173,6 +1903,7 @@ bool CGHost :: Update( long usecBlock )
  		m_LastAutoHostTime = GetTime( );
  	}
  
@@ -3206,7 +3742,7 @@ index c723c77..51fc649 100644
  	return m_Exiting || AdminExit || BNETExit;
  }
  
-@@ -1321,6 +2034,7 @@ void CGHost :: ReloadConfigs( )
+@@ -1321,6 +2052,7 @@ void CGHost :: ReloadConfigs( )
  
  void CGHost :: SetConfigs( CConfig *CFG )
  {
@@ -3214,7 +3750,7 @@ index c723c77..51fc649 100644
  	// this doesn't set EVERY config value since that would potentially require reconfiguring the battle.net connections
  	// it just set the easily reloadable values
  
-@@ -1330,7 +2044,17 @@ void CGHost :: SetConfigs( CConfig *CFG )
+@@ -1330,7 +2062,17 @@ void CGHost :: SetConfigs( CConfig *CFG )
  	m_Warcraft3Path = UTIL_AddPathSeperator( CFG->GetString( "bot_war3path", "C:\\Program Files\\Warcraft III\\" ) );
  	m_BindAddress = CFG->GetString( "bot_bindaddress", string( ) );
  	m_ReconnectWaitTime = CFG->GetInt( "bot_reconnectwaittime", 3 );
@@ -3233,12 +3769,13 @@ index c723c77..51fc649 100644
  	string BotCommandTrigger = CFG->GetString( "bot_commandtrigger", "!" );
  
  	if( BotCommandTrigger.empty( ) )
-@@ -1367,6 +2091,34 @@ void CGHost :: SetConfigs( CConfig *CFG )
+@@ -1367,6 +2109,35 @@ void CGHost :: SetConfigs( CConfig *CFG )
  	m_BanMethod = CFG->GetInt( "bot_banmethod", 1 );
  	m_IPBlackListFile = CFG->GetString( "bot_ipblacklistfile", "ipblacklist.txt" );
  	m_LobbyTimeLimit = CFG->GetInt( "bot_lobbytimelimit", 10 );
 +	m_Phase3ConfigValid = true;
 +	m_LobbyMessageInterval = NativeConfigUInt( CFG, "bot_lobby_message_interval", 20, 10, 3600, m_Phase3ConfigValid );
++	m_HelpMessageInterval = NativeConfigUInt( CFG, "bot_help_message_interval", 1200, 10, 7200, m_Phase3ConfigValid );
 +	m_EmptyLobbyRotationSeconds = NativeConfigUInt( CFG, "bot_empty_lobby_rotation_seconds", 600, 0, 86400, m_Phase3ConfigValid );
 +	m_MaxPlayers = NativeConfigUInt( CFG, "bot_maxplayers", 12, 2, 12, m_Phase3ConfigValid );
 +	m_AutoStartEnabled = NativeConfigBool( CFG, "bot_autostart_enabled", true, m_Phase3ConfigValid );
@@ -3268,7 +3805,7 @@ index c723c77..51fc649 100644
  	m_Latency = CFG->GetInt( "bot_latency", 100 );
  	m_SyncLimit = CFG->GetInt( "bot_synclimit", 50 );
  	m_VoteKickAllowed = CFG->GetInt( "bot_votekickallowed", 1 ) == 0 ? false : true;
-@@ -1392,7 +2144,7 @@ void CGHost :: ExtractScripts( )
+@@ -1392,7 +2163,7 @@ void CGHost :: ExtractScripts( )
  	string PatchMPQFileName = m_Warcraft3Path + "War3Patch.mpq";
  	HANDLE PatchMPQ;
  
@@ -3277,7 +3814,7 @@ index c723c77..51fc649 100644
  	{
  		CONSOLE_Print( "[GHOST] loading MPQ file [" + PatchMPQFileName + "]" );
  		HANDLE SubFile;
-@@ -1408,7 +2160,7 @@ void CGHost :: ExtractScripts( )
+@@ -1408,7 +2179,7 @@ void CGHost :: ExtractScripts( )
  				char *SubFileData = new char[FileLength];
  				DWORD BytesRead = 0;
  
@@ -3286,7 +3823,7 @@ index c723c77..51fc649 100644
  				{
  					CONSOLE_Print( "[GHOST] extracting Scripts\\common.j from MPQ file to [" + m_MapCFGPath + "common.j]" );
  					UTIL_FileWrite( m_MapCFGPath + "common.j", (unsigned char *)SubFileData, BytesRead );
-@@ -1435,7 +2187,7 @@ void CGHost :: ExtractScripts( )
+@@ -1435,7 +2206,7 @@ void CGHost :: ExtractScripts( )
  				char *SubFileData = new char[FileLength];
  				DWORD BytesRead = 0;
  
@@ -3295,7 +3832,7 @@ index c723c77..51fc649 100644
  				{
  					CONSOLE_Print( "[GHOST] extracting Scripts\\blizzard.j from MPQ file to [" + m_MapCFGPath + "blizzard.j]" );
  					UTIL_FileWrite( m_MapCFGPath + "blizzard.j", (unsigned char *)SubFileData, BytesRead );
-@@ -1524,9 +2276,543 @@ void CGHost :: LoadIPToCountryData( )
+@@ -1524,9 +2295,548 @@ void CGHost :: LoadIPToCountryData( )
  	}
  }
  
@@ -3379,7 +3916,7 @@ index c723c77..51fc649 100644
 +}
 +#endif
 +
-+CNativeStartupCatalog *NativeBuildStartupCatalog( CGHost *host, int manifestFD )
++CNativeStartupCatalog *NativeBuildStartupCatalog( CGHost *host, int manifestFD, bool closeInheritedFDs )
 +{
 +#ifndef WIN32
 +    // This preparatory API must never run alongside or after a game.
@@ -3388,7 +3925,7 @@ index c723c77..51fc649 100644
 +       host->m_HostCounter!=1 || !host->m_Map->GetValid()) return NULL;
 +    int stable=fcntl(manifestFD,F_DUPFD_CLOEXEC,3);
 +    if(stable<0) return NULL;
-+    CNativeStartupCatalog *result=NULL; vector<int> inputs;
++    CNativeStartupCatalog *result=NULL; vector<int> inputs; set<int> inheritedFDs;
 +    try
 +    {
 +        uint64_t headroom=0, required=0, defaultSize=host->m_Map->GetMapData()->size();
@@ -3405,6 +3942,8 @@ index c723c77..51fc649 100644
 +        for(size_t i=0;i<count;++i)
 +        {
 +            Descriptor e; int original=(int)NativeCatalogLE(data,cursor,4);
++            if(closeInheritedFDs && original>=3 && original!=stable && original!=manifestFD)
++                inheritedFDs.insert(original);
 +            uint64_t size=NativeCatalogLE(data,cursor+4,8);
 +            for(size_t j=0;j<32;++j) { unsigned char c=data[cursor+12+j]; e.digest+=hex[c>>4]; e.digest+=hex[c&15]; }
 +            size_t idlen=NativeCatalogLE(data,cursor+44,1), namelen=NativeCatalogLE(data,cursor+45,1), cfglen=NativeCatalogLE(data,cursor+46,4);
@@ -3445,13 +3984,14 @@ index c723c77..51fc649 100644
 +    }
 +    catch(...) { delete result; result=NULL; }
 +    for(size_t i=0;i<inputs.size();++i) close(inputs[i]);
++    for(set<int>::iterator it=inheritedFDs.begin(); it!=inheritedFDs.end(); ++it) close(*it);
 +    close(stable); return result;
 +#else
 +    return NULL;
 +#endif
 +}
 +
-+CNativeStartupCatalog *NativeBuildBoundStartupCatalog( CGHost *host, int manifestFD, const string &digest )
++CNativeStartupCatalog *NativeBuildBoundStartupCatalog( CGHost *host, int manifestFD, const string &digest, bool closeInheritedFDs )
 +{
 +#ifndef WIN32
 +    if(!host || host->m_NativeAdmissionCatalog || !host->m_LifecycleValid || host->m_LifecycleGeneration.size()!=32 ||
@@ -3461,7 +4001,7 @@ index c723c77..51fc649 100644
 +    CNativeStartupCatalog *catalog=NULL;
 +    try
 +    {
-+        if(NativePreloadManifestDigestMatches(fd,digest)) catalog=NativeBuildStartupCatalog(host,fd);
++        if(NativePreloadManifestDigestMatches(fd,digest)) catalog=NativeBuildStartupCatalog(host,fd,closeInheritedFDs);
 +        if(catalog)
 +        {
 +            catalog->m_ManifestDigest=digest; catalog->m_SessionGeneration=host->m_LifecycleGeneration;
@@ -3470,7 +4010,9 @@ index c723c77..51fc649 100644
 +        }
 +    }
 +    catch(...) { delete catalog; catalog=NULL; }
-+    close(fd); return catalog;
++    close(fd);
++    if(closeInheritedFDs && manifestFD>=3) close(manifestFD);
++    return catalog;
 +#else
 +    return NULL;
 +#endif
@@ -3840,7 +4382,7 @@ index c723c77..51fc649 100644
  	{
                  for( vector<CBNET *> :: iterator i = m_BNETs.begin( ); i != m_BNETs.end( ); ++i )
  		{
-@@ -1648,6 +2934,13 @@ void CGHost :: CreateGame( CMap *map, unsigned char gameState, bool saveGame, st
+@@ -1648,6 +2958,13 @@ void CGHost :: CreateGame( CMap *map, unsigned char gameState, bool saveGame, st
  		return;
  	}
  
@@ -3854,7 +4396,7 @@ index c723c77..51fc649 100644
  	CONSOLE_Print( "[GHOST] creating game [" + gameName + "]" );
  
  	if( saveGame )
-@@ -1655,7 +2948,15 @@ void CGHost :: CreateGame( CMap *map, unsigned char gameState, bool saveGame, st
+@@ -1655,7 +2972,15 @@ void CGHost :: CreateGame( CMap *map, unsigned char gameState, bool saveGame, st
  	else
  		m_CurrentGame = new CGame( this, map, NULL, m_HostPort, gameState, gameName, ownerName, creatorName, creatorServer );
  
@@ -3872,7 +4414,7 @@ index c723c77..51fc649 100644
  	if( m_SaveGame )
  	{
 diff --git a/ghost/ghost.h b/ghost/ghost.h
-index c9678d3..a6dee66 100644
+index c9678d3..b4598f4 100644
 --- a/ghost/ghost.h
 +++ b/ghost/ghost.h
 @@ -34,6 +34,7 @@ class CGPSProtocol;
@@ -3916,8 +4458,8 @@ index c9678d3..a6dee66 100644
 +    CNativeStartupCatalog( ) : m_Owner(NULL), m_IPCDirectoryFD(-1), m_IPCBlocked(false), m_DurableContext(false), m_DefaultSize(0), m_AdminSize(0), m_MaxGames(0), m_StagedIndex(0) { }
 +    CNativeStartupCatalog( const CNativeStartupCatalog & ) = delete;
 +    CNativeStartupCatalog &operator=( const CNativeStartupCatalog & ) = delete;
-+    friend CNativeStartupCatalog *NativeBuildStartupCatalog( CGHost *, int );
-+    friend CNativeStartupCatalog *NativeBuildBoundStartupCatalog( CGHost *, int, const string & );
++    friend CNativeStartupCatalog *NativeBuildStartupCatalog( CGHost *, int, bool );
++    friend CNativeStartupCatalog *NativeBuildBoundStartupCatalog( CGHost *, int, const string &, bool );
 +public:
 +    ~CNativeStartupCatalog( );
 +    size_t Count( ) const { return m_Entries.size( ); }
@@ -3940,8 +4482,8 @@ index c9678d3..a6dee66 100644
 +};
 +
 +// Caller owns the result and must destroy it before the host. Startup only.
-+CNativeStartupCatalog *NativeBuildStartupCatalog( CGHost *host, int manifestFD );
-+CNativeStartupCatalog *NativeBuildBoundStartupCatalog( CGHost *host, int manifestFD, const string &digest );
++CNativeStartupCatalog *NativeBuildStartupCatalog( CGHost *host, int manifestFD, bool closeInheritedFDs = false );
++CNativeStartupCatalog *NativeBuildBoundStartupCatalog( CGHost *host, int manifestFD, const string &digest, bool closeInheritedFDs = false );
 +
  class CGHost
  {
@@ -3978,12 +4520,12 @@ index c9678d3..a6dee66 100644
 +	bool m_Phase3ConfigValid, m_VoteEnabled, m_LobbyRefreshEnabled;
 +	bool m_LobbyAISupported, m_AutoStartEnabled;
 +	uint32_t m_LobbyAITarget, m_LobbyAISkill, m_LobbyMinHumans;
-+	uint32_t m_MaxPlayers, m_DefaultAutoStartPlayers, m_VoteRequiredPercent, m_VoteMinPlayers, m_VoteTimeout, m_VoteCooldown, m_LobbyRefreshInterval, m_LobbyMessageInterval, m_EmptyLobbyRotationSeconds;
++	uint32_t m_MaxPlayers, m_DefaultAutoStartPlayers, m_VoteRequiredPercent, m_VoteMinPlayers, m_VoteTimeout, m_VoteCooldown, m_LobbyRefreshInterval, m_LobbyMessageInterval, m_HelpMessageInterval, m_EmptyLobbyRotationSeconds;
 +	string m_ExternalStatusPath, m_StatusName, m_LastNativeState;
 +	uint64_t m_NativeStartedMS, m_NativeRefreshSequence, m_NativeRefreshCount, m_NativeRefreshSkipped, m_NativeLastRefreshMS, m_NativeRefreshStartedMS;
 +	uint64_t m_NativeRetiredMatches, m_NativeRotationErrors;
 +	void CountNativeRotationError( ) { if( m_NativeRotationErrors != (uint64_t)-1 ) ++m_NativeRotationErrors; }
-+	uint32_t m_LastNativeStateTicks, m_LastNativeFeedbackTicks;
++	uint32_t m_LastNativeStateTicks, m_LastNativeFeedbackTicks, m_LastIPCPollTicks;
 +	bool m_NativeOnline, m_NativeFeedbackValid;
 +	uint64_t m_NativeLastAckMS, m_PublicationRefreshCount, m_PublicationRefreshSuccesses, m_PublicationRefreshFailures;
 +	void UpdateNativeFeedback( bool force = false );
@@ -4009,10 +4551,10 @@ index c9678d3..a6dee66 100644
  };
  
 diff --git a/ghost/map.cpp b/ghost/map.cpp
-index 2bc089b..b915dc4 100644
+index 2bc089b..20fc82a 100644
 --- a/ghost/map.cpp
 +++ b/ghost/map.cpp
-@@ -24,13 +24,669 @@
+@@ -24,13 +24,925 @@
  #include "sha1.h"
  #include "config.h"
  #include "map.h"
@@ -4025,6 +4567,7 @@ index 2bc089b..b915dc4 100644
 +#include <sys/vfs.h>
 +#include <linux/magic.h>
 +#include <limits>
++#include <set>
 +#include <locale.h>
 +#include <wctype.h>
 +#endif
@@ -4495,11 +5038,9 @@ index 2bc089b..b915dc4 100644
 +}
 +
 +#ifndef WIN32
-+// Read a small pseudo-file without following symlinks or accepting truncation.
-+static bool NativeCgroupText( int dir, const char *name, size_t cap, string &out )
++// Read a small pseudo-file without accepting truncation.
++static bool NativeCgroupReadText( int fd, size_t cap, string &out )
 +{
-+    int fd=openat(dir,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-+    if(fd<0) return false;
 +    out.clear(); char bytes[4096]; bool ok=true;
 +    while(true)
 +    {
@@ -4510,6 +5051,14 @@ index 2bc089b..b915dc4 100644
 +        if((size_t)n>cap-out.size()) { ok=false; break; }
 +        out.append(bytes,(size_t)n);
 +    }
++    return ok;
++}
++
++static bool NativeCgroupText( int dir, const char *name, size_t cap, string &out )
++{
++    int fd=openat(dir,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
++    if(fd<0) return false;
++    bool ok=NativeCgroupReadText(fd,cap,out);
 +    close(fd); return ok;
 +}
 +
@@ -4623,6 +5172,255 @@ index 2bc089b..b915dc4 100644
 +    headroom=minimum; return true;
 +}
 +
++// The DSM layout exposes the full memory hierarchy at this fixed mount point.
++static const char NATIVE_CGROUP_V1_MOUNT[]="/sys/fs/cgroup/memory";
++static const uint64_t NATIVE_CGROUP_V1_UNLIMITED=9223372036854771712ULL;
++
++class NativeCgroupFD
++{
++    int fd;
++    NativeCgroupFD(const NativeCgroupFD &)=delete;
++    NativeCgroupFD &operator=(const NativeCgroupFD &)=delete;
++public:
++    explicit NativeCgroupFD(int value) : fd(value) {}
++    ~NativeCgroupFD() { Reset(-1); }
++    int Get() const { return fd; }
++    void Reset(int value) { if(fd>=0) close(fd); fd=value; }
++};
++
++static bool NativeCgroupHasType( int fd, unsigned long type )
++{
++    struct statfs fs;
++    return fd>=0 && !fstatfs(fd,&fs) && (unsigned long)fs.f_type==type;
++}
++
++static bool NativeCgroupHasToken( const string &list, const string &token )
++{
++    return (","+list+",").find(","+token+",")!=string::npos;
++}
++
++static bool NativeCgroupV1Path( const string &path )
++{
++    if(path.empty() || path[0]!='/') return false;
++    if(path=="/") return true;
++    for(size_t pos=1;;)
++    {
++        size_t end=path.find('/',pos);
++        string part=path.substr(pos,end==string::npos?end:end-pos);
++        if(part.empty() || part=="." || part=="..") return false;
++        for(unsigned char byte : part) if(byte<' ' || byte==127) return false;
++        if(end==string::npos) return true;
++        pos=end+1;
++    }
++}
++
++struct NativeCgroupV1Membership
++{
++    uint64_t hierarchy;
++    string controllers, path;
++    bool operator==(const NativeCgroupV1Membership &other) const
++    { return hierarchy==other.hierarchy && controllers==other.controllers && path==other.path; }
++};
++
++static bool NativeCgroupV1ParseMembership( const string &text, NativeCgroupV1Membership &memory )
++{
++    NativeCgroupV1Membership result={};
++    set<uint64_t> ids;
++    set<string> seenControllers;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos), first=text.find(':',pos);
++        if(end==string::npos || first==string::npos || first>=end) return false;
++        size_t second=text.find(':',first+1);
++        uint64_t id=0;
++        if(second==string::npos || second>=end ||
++           !NativeCgroupUInt(text.substr(pos,first-pos)+"\n",id) ||
++           id>std::numeric_limits<int>::max() || !ids.insert(id).second) return false;
++        string controllers=text.substr(first+1,second-first-1);
++        string path=text.substr(second+1,end-second-1);
++        if(!NativeCgroupV1Path(path) || (id==0)!=controllers.empty()) return false;
++        if(!controllers.empty() && controllers.back()==',') return false;
++        for(size_t start=0;start<controllers.size();)
++        {
++            size_t comma=controllers.find(',',start);
++            string controller=controllers.substr(start,comma==string::npos?comma:comma-start);
++            if(controller.empty() || !seenControllers.insert(controller).second ||
++               controller.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.=")!=string::npos)
++                return false;
++            if(controller=="memory")
++            {
++                if(path=="/") return false;
++                result={id,controllers,path};
++            }
++            if(comma==string::npos) break;
++            start=comma+1;
++        }
++        pos=end+1;
++    }
++    if(!result.hierarchy) return false;
++    memory=result; return true;
++}
++
++static bool NativeCgroupProcText( int proc, const char *name, size_t cap, string &text )
++{
++    NativeCgroupFD fd(openat(proc,name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW));
++    return NativeCgroupHasType(fd.Get(),PROC_SUPER_MAGIC) && NativeCgroupReadText(fd.Get(),cap,text);
++}
++
++// mnt_id is available on Linux 4.4. Checking the opened FD also rejects
++// overmounts and bind mounts of files or subtrees from the same cgroup device.
++static bool NativeCgroupMountID( int fdinfo, int fd, uint64_t &id )
++{
++    if(fd<0) return false;
++    ostringstream name; name << fd;
++    string text;
++    if(!NativeCgroupProcText(fdinfo,name.str().c_str(),4096,text)) return false;
++    const string prefix="mnt_id:\t";
++    bool found=false;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos);
++        if(end==string::npos) return false;
++        if(text.compare(pos,prefix.size(),prefix)==0)
++        {
++            if(found || !NativeCgroupUInt(text.substr(pos+prefix.size(),end-pos-prefix.size()+1),id) || !id)
++                return false;
++            found=true;
++        }
++        pos=end+1;
++    }
++    return found;
++}
++
++static bool NativeCgroupV1FullMount( const string &text, uint64_t mountID )
++{
++    bool found=false;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos), split=text.find(' ',pos);
++        uint64_t id=0;
++        if(end==string::npos || split==string::npos || split>=end ||
++           !NativeCgroupUInt(text.substr(pos,split-pos)+"\n",id) || !id) return false;
++        if(id==mountID)
++        {
++            istringstream row(text.substr(split+1,end-split-1));
++            string parent, device, root, point, options, field, type, source, super;
++            if(found || !(row>>parent>>device>>root>>point>>options) ||
++               root!="/" || point!=NATIVE_CGROUP_V1_MOUNT) return false;
++            while(row>>field && field!="-") {}
++            if(field!="-" || !(row>>type>>source>>super) || row>>field ||
++               type!="cgroup" || !NativeCgroupHasToken(super,"memory")) return false;
++            found=true;
++        }
++        pos=end+1;
++    }
++    return found;
++}
++
++static bool NativeCgroupV1Read( int fdinfo, uint64_t mountID, int dir, const char *name,
++    size_t cap, string &text )
++{
++    NativeCgroupFD fd(openat(dir,name,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW));
++    struct stat st;
++    uint64_t id=0;
++    return fd.Get()>=0 && !fstat(fd.Get(),&st) && S_ISREG(st.st_mode) &&
++        NativeCgroupMountID(fdinfo,fd.Get(),id) && id==mountID &&
++        NativeCgroupReadText(fd.Get(),cap,text);
++}
++
++static bool NativeCgroupV1ContainsSelf( int fdinfo, uint64_t mountID, int dir )
++{
++    string text;
++    if(!NativeCgroupV1Read(fdinfo,mountID,dir,"cgroup.procs",1024*1024,text)) return false;
++    bool found=false;
++    for(size_t pos=0;pos<text.size();)
++    {
++        size_t end=text.find('\n',pos);
++        uint64_t pid=0;
++        if(end==string::npos || !NativeCgroupUInt(text.substr(pos,end-pos+1),pid) ||
++           !pid || pid>std::numeric_limits<pid_t>::max()) return false;
++        if(pid==(uint64_t)getpid()) found=true;
++        pos=end+1;
++    }
++    return found;
++}
++
++static bool NativeCgroupV1Walk( int fdinfo, uint64_t mountID, int root, const string &path,
++    uint64_t &headroom )
++{
++    headroom=0;
++    if(path=="/" || !NativeCgroupV1Path(path)) return false;
++    NativeCgroupFD dir(fcntl(root,F_DUPFD_CLOEXEC,3));
++    if(dir.Get()<0) return false;
++    uint64_t minimum=NATIVE_CGROUP_V1_UNLIMITED;
++    for(size_t pos=1;;)
++    {
++        string value, hard;
++        uint64_t limit=0, usage=0;
++        if(!NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.use_hierarchy",64,value) || value!="1\n" ||
++           !NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.limit_in_bytes",64,hard) ||
++           !NativeCgroupUInt(hard,limit) || !limit || limit>NATIVE_CGROUP_V1_UNLIMITED ||
++           !NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.usage_in_bytes",64,value) ||
++           !NativeCgroupUInt(value,usage) || usage>limit ||
++           !NativeCgroupV1Read(fdinfo,mountID,dir.Get(),"memory.limit_in_bytes",64,value) || value!=hard)
++            return false;
++        if(limit!=NATIVE_CGROUP_V1_UNLIMITED)
++        {
++            if(pos==1) return false; // The memory hierarchy root has no enforced limit.
++            minimum=min(minimum,limit-usage);
++        }
++        if(pos>path.size()) break;
++        size_t end=path.find('/',pos);
++        string part=path.substr(pos,end==string::npos?end:end-pos);
++        dir.Reset(openat(dir.Get(),part.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
++        uint64_t id=0;
++        if(!NativeCgroupMountID(fdinfo,dir.Get(),id) || id!=mountID) return false;
++        pos=end==string::npos?path.size()+1:end+1;
++    }
++    if(minimum==NATIVE_CGROUP_V1_UNLIMITED || !NativeCgroupV1ContainsSelf(fdinfo,mountID,dir.Get())) return false;
++    headroom=minimum; return true;
++}
++
++static int NativeCgroupV1OpenRoot( )
++{
++    const int flags=O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW;
++    NativeCgroupFD dir(open("/",flags));
++    for(const char *part : {"sys","fs","cgroup"})
++    {
++        dir.Reset(openat(dir.Get(),part,flags));
++        if(dir.Get()<0) return -1;
++    }
++    return openat(dir.Get(),"memory",flags);
++}
++
++static bool NativeCgroupV1Headroom( uint64_t &headroom )
++{
++    NativeCgroupFD proc(open("/proc/self",O_RDONLY|O_DIRECTORY|O_CLOEXEC));
++    if(!NativeCgroupHasType(proc.Get(),PROC_SUPER_MAGIC)) return false;
++    NativeCgroupFD fdinfo(openat(proc.Get(),"fdinfo",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
++    if(!NativeCgroupHasType(fdinfo.Get(),PROC_SUPER_MAGIC)) return false;
++    const size_t membershipCap=16384, mountCap=1024*1024;
++    string text;
++    NativeCgroupV1Membership before={},after={};
++    if(!NativeCgroupProcText(proc.Get(),"cgroup",membershipCap,text) ||
++       !NativeCgroupV1ParseMembership(text,before)) return false;
++    NativeCgroupFD root(NativeCgroupV1OpenRoot());
++    uint64_t mountID=0, afterID=0, available=0;
++    struct stat st;
++    // A namespaced subtree can be shown as "/" in mountinfo. Only the
++    // kernfs hierarchy root has inode 1.
++    if(!NativeCgroupHasType(root.Get(),CGROUP_SUPER_MAGIC) || fstat(root.Get(),&st) || st.st_ino!=1 ||
++       !NativeCgroupMountID(fdinfo.Get(),root.Get(),mountID) ||
++       !NativeCgroupProcText(proc.Get(),"mountinfo",mountCap,text) || !NativeCgroupV1FullMount(text,mountID) ||
++       !NativeCgroupV1Walk(fdinfo.Get(),mountID,root.Get(),before.path,available)) return false;
++    NativeCgroupFD afterRoot(NativeCgroupV1OpenRoot());
++    if(!NativeCgroupMountID(fdinfo.Get(),afterRoot.Get(),afterID) || afterID!=mountID ||
++       !NativeCgroupProcText(proc.Get(),"mountinfo",mountCap,text) || !NativeCgroupV1FullMount(text,mountID) ||
++       !NativeCgroupProcText(proc.Get(),"cgroup",membershipCap,text) ||
++       !NativeCgroupV1ParseMembership(text,after) || !(before==after)) return false;
++    headroom=available; return true;
++}
++
 +#ifdef NATIVE_CGROUP_TEST
 +// Test-only seam: synthetic files do not establish real cgroup membership.
 +bool NativeTestCgroupWalk( const string &root, const string &membership, uint64_t &headroom )
@@ -4642,7 +5440,7 @@ index 2bc089b..b915dc4 100644
 +    headroom=0;
 +#ifndef WIN32
 +    string membership;
-+    if(!NativeCgroupMembership(membership)) return false;
++    if(!NativeCgroupMembership(membership)) return NativeCgroupV1Headroom(headroom);
 +    int dir=open("/sys/fs/cgroup",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
 +    if(dir<0) return false;
 +    struct stat st; struct statfs fs;
@@ -4683,18 +5481,24 @@ index 2bc089b..b915dc4 100644
  //
  // CMap
  //
-@@ -57,6 +713,18 @@ CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile ) : m_GHost( nGHost
+@@ -52,16 +964,56 @@ CMap :: CMap( CGHost *nGHost ) : m_GHost( nGHost ), m_Valid( true ), m_MapPath(
+ 	m_Slots.push_back( CGameSlot( 0, 255, SLOTSTATUS_OPEN, 0, 11, 11, SLOTRACE_RANDOM | SLOTRACE_SELECTABLE ) );
+ }
+ 
+-CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile ) : m_GHost( nGHost )
++CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile ) : m_GHost( nGHost ), m_Valid( false )
+ {
  	Load( CFG, nCFGFile );
  }
  
 +// Only a kernel-sealed input FD is accepted by this constructor.
-+CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile, int sealedFD ) : m_GHost( nGHost )
++CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile, int sealedFD ) : m_GHost( nGHost ), m_Valid( false )
 +{
 +	LoadInternal( CFG, nCFGFile, sealedFD, true, false, string( ) );
 +}
 +
 +// Startup catalogs must bind the sealed input to a validated SHA-256.
-+CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile, int sealedFD, const string &expectedSHA256 ) : m_GHost( nGHost )
++CMap :: CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile, int sealedFD, const string &expectedSHA256 ) : m_GHost( nGHost ), m_Valid( false )
 +{
 +	LoadInternal( CFG, nCFGFile, sealedFD, true, true, expectedSHA256 );
 +}
@@ -4702,7 +5506,40 @@ index 2bc089b..b915dc4 100644
  CMap :: ~CMap( )
  {
  
-@@ -228,6 +896,12 @@ unsigned char CMap :: GetMapLayoutStyle( )
+ }
+ 
++bool CMap :: GetMapPartCRC( uint32_t start, uint32_t &crc ) const
++{
++	if( m_MapData.empty( ) || start >= m_MapData.size( ) || ( start % 1442 ) != 0 )
++		return false;
++
++	size_t chunkCount = ( m_MapData.size( ) + 1441 ) / 1442;
++	size_t index = start / 1442;
++
++	if( m_MapPartCRCs.size( ) != chunkCount )
++	{
++		m_MapPartCRCs.clear( );
++		m_MapPartCRCs.reserve( chunkCount );
++		const unsigned char *base = reinterpret_cast<const unsigned char *>( m_MapData.data( ) );
++		size_t total = m_MapData.size( );
++
++		for( size_t offset = 0; offset < total; offset += 1442 )
++		{
++			size_t len = total - offset;
++			if( len > 1442 )
++				len = 1442;
++			m_MapPartCRCs.push_back( m_GHost->m_CRC->FullCRC( const_cast<unsigned char *>( base + offset ), (uint32_t)len ) );
++		}
++	}
++
++	crc = m_MapPartCRCs[index];
++	return true;
++}
++
+ BYTEARRAY CMap :: GetMapGameFlags( )
+ {
+ 	/*
+@@ -228,6 +1180,12 @@ unsigned char CMap :: GetMapLayoutStyle( )
  }
  
  void CMap :: Load( CConfig *CFG, string nCFGFile )
@@ -4715,9 +5552,11 @@ index 2bc089b..b915dc4 100644
  {
  	m_Valid = true;
  	m_CFGFile = nCFGFile;
-@@ -237,16 +911,40 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -236,17 +1194,42 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+ 
  	m_MapLocalPath = CFG->GetString( "map_localpath", string( ) );
  	m_MapData.clear( );
++	m_MapPartCRCs.clear( );
  
 +	string MapMPQFileName = m_GHost->m_MapPath + m_MapLocalPath;
 +	string ArchiveOpenPath = MapMPQFileName;
@@ -4760,7 +5599,7 @@ index 2bc089b..b915dc4 100644
  	{
  		CONSOLE_Print( "[MAP] loading MPQ file [" + MapMPQFileName + "]" );
  		MapMPQReady = true;
-@@ -254,6 +952,15 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -254,6 +1237,15 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  	else
  		CONSOLE_Print( "[MAP] warning - unable to load MPQ file [" + MapMPQFileName + "]" );
  
@@ -4776,7 +5615,7 @@ index 2bc089b..b915dc4 100644
  	// try to calculate map_size, map_info, map_crc, map_sha1
  
  	BYTEARRAY MapSize;
-@@ -278,13 +985,17 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -278,13 +1270,17 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  		// calculate map_crc (this is not the CRC) and map_sha1
  		// a big thank you to Strilanc for figuring the map_crc algorithm out
  
@@ -4796,7 +5635,7 @@ index 2bc089b..b915dc4 100644
  
  			if( BlizzardJ.empty( ) )
  				CONSOLE_Print( "[MAP] unable to calculate map_crc/sha1 - unable to read file [" + m_GHost->m_MapCFGPath + "blizzard.j]" );
-@@ -306,14 +1017,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -306,14 +1302,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  					if( SFileOpenFileEx( MapMPQ, "Scripts\\common.j", 0, &SubFile ) )
  					{
@@ -4820,7 +5659,7 @@ index 2bc089b..b915dc4 100644
  							{
  								CONSOLE_Print( "[MAP] overriding default common.j with map copy while calculating map_crc/sha1" );
  								OverrodeCommonJ = true;
-@@ -342,14 +1060,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -342,14 +1345,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  					if( SFileOpenFileEx( MapMPQ, "Scripts\\blizzard.j", 0, &SubFile ) )
  					{
@@ -4844,7 +5683,7 @@ index 2bc089b..b915dc4 100644
  							{
  								CONSOLE_Print( "[MAP] overriding default blizzard.j with map copy while calculating map_crc/sha1" );
  								OverrodeBlizzardJ = true;
-@@ -400,14 +1125,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -400,14 +1410,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  						if( SFileOpenFileEx( MapMPQ, (*i).c_str( ), 0, &SubFile ) )
  						{
@@ -4868,7 +5707,7 @@ index 2bc089b..b915dc4 100644
  								{
  									if( *i == "war3map.j" || *i == "scripts\\war3map.j" )
  										FoundScript = true;
-@@ -467,14 +1199,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -467,14 +1484,21 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  			if( SFileOpenFileEx( MapMPQ, "war3map.w3i", 0, &SubFile ) )
  			{
@@ -4892,7 +5731,7 @@ index 2bc089b..b915dc4 100644
  					{
  						istringstream ISS( string( SubFileData, BytesRead ) );
  
-@@ -696,6 +1435,10 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
+@@ -696,6 +1720,10 @@ void CMap :: Load( CConfig *CFG, string nCFGFile )
  
  	if( MapMPQReady )
  		SFileCloseArchive( MapMPQ );
@@ -4904,7 +5743,7 @@ index 2bc089b..b915dc4 100644
  	m_MapPath = CFG->GetString( "map_path", string( ) );
  
 diff --git a/ghost/map.h b/ghost/map.h
-index 48acc3f..28a7c2a 100644
+index 48acc3f..0095865 100644
 --- a/ghost/map.h
 +++ b/ghost/map.h
 @@ -85,6 +85,29 @@
@@ -4925,7 +5764,7 @@ index 48acc3f..28a7c2a 100644
 +#ifdef NATIVE_CGROUP_TEST
 +bool NativeTestCgroupWalk( const string &root, const string &membership, uint64_t &headroom );
 +#endif
-+// Minimum available headroom across all visible cgroup v2 ancestors.
++// Minimum headroom across the verified memory hierarchy, v2 or DSM cgroup v1.
 +bool NativePreloadCgroupHeadroom( uint64_t &headroom );
 +// Fail closed unless cgroup v2 exposes a finite limit at the namespace root.
 +bool NativePreloadCgroupSnapshot( uint64_t &current, uint64_t &limit );
@@ -4937,7 +5776,15 @@ index 48acc3f..28a7c2a 100644
  //
  // CMap
  //
-@@ -128,6 +151,8 @@ private:
+@@ -121,6 +144,7 @@ private:
+ 	string m_MapLocalPath;						// config value: map local path
+ 	bool m_MapLoadInGame;
+ 	string m_MapData;							// the map data itself, for sending the map to players
++	mutable vector<uint32_t> m_MapPartCRCs;		// cached CRC32 per 1442-byte W3GS_MAPPART chunk
+ 	uint32_t m_MapNumPlayers;
+ 	uint32_t m_MapNumTeams;
+ 	vector<CGameSlot> m_Slots;
+@@ -128,6 +152,8 @@ private:
  public:
  	CMap( CGHost *nGHost );
  	CMap( CGHost *nGHost, CConfig *CFG, string nCFGFile );
@@ -4946,7 +5793,13 @@ index 48acc3f..28a7c2a 100644
  	~CMap( );
  
  	bool GetValid( )						{ return m_Valid; }
-@@ -160,6 +185,7 @@ public:
+@@ -155,11 +181,13 @@ public:
+ 	string GetMapLocalPath( )				{ return m_MapLocalPath; }
+ 	bool GetMapLoadInGame( )				{ return m_MapLoadInGame; }
+ 	string *GetMapData( )					{ return &m_MapData; }
++	bool GetMapPartCRC( uint32_t start, uint32_t &crc ) const;
+ 	uint32_t GetMapNumPlayers( )			{ return m_MapNumPlayers; }
+ 	uint32_t GetMapNumTeams( )				{ return m_MapNumTeams; }
  	vector<CGameSlot> GetSlots( )			{ return m_Slots; }
  
  	void Load( CConfig *CFG, string nCFGFile );
@@ -5059,7 +5912,7 @@ index 0000000..5c2a829
 +};
 +#endif
 diff --git a/ghost/socket.cpp b/ghost/socket.cpp
-index 9198e6b..e8f181e 100644
+index 9198e6b..ac925b4 100644
 --- a/ghost/socket.cpp
 +++ b/ghost/socket.cpp
 @@ -25,7 +25,7 @@
@@ -5071,7 +5924,19 @@ index 9198e6b..e8f181e 100644
  #endif
  
  //
-@@ -132,7 +132,7 @@ void CSocket :: Allocate( int type )
+@@ -116,6 +116,11 @@ void CSocket :: SetFD( fd_set *fd, fd_set *send_fd, int *nfds )
+ 	if( m_Socket == INVALID_SOCKET )
+ 		return;
+ 
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++		return;
++#endif
++
+ 	FD_SET( m_Socket, fd );
+ 	FD_SET( m_Socket, send_fd );
+ 
+@@ -132,7 +137,7 @@ void CSocket :: Allocate( int type )
  	if( m_Socket == INVALID_SOCKET )
  	{
  		m_HasError = true;
@@ -5080,37 +5945,355 @@ index 9198e6b..e8f181e 100644
  		CONSOLE_Print( "[SOCKET] error (socket) - " + GetErrorString( ) );
  		return;
  	}
-@@ -262,12 +262,12 @@ void CTCPSocket :: DoRecv( fd_set *fd )
- 			m_RecvBuffer += string( buffer, c );
- 			m_LastRecv = GetTime( );
- 		}
--		else if( c == SOCKET_ERROR && GetLastError( ) != EWOULDBLOCK )
-+		else if( c == SOCKET_ERROR && GHostSocketLastError( ) != EWOULDBLOCK )
- 		{
- 			// receive error
+@@ -153,7 +158,7 @@ void CSocket :: Reset( )
+ // CTCPSocket
+ //
  
- 			m_HasError = true;
+-CTCPSocket :: CTCPSocket( ) : CSocket( ), m_Connected( false ), m_LastRecv( GetTime( ) ), m_LastSend( GetTime( ) )
++CTCPSocket :: CTCPSocket( ) : CSocket( ), m_Connected( false ), m_SendOffset( 0 ), m_SendBlocked( false ), m_LastRecv( GetTime( ) ), m_LastSend( GetTime( ) )
+ {
+ 	Allocate( SOCK_STREAM );
+ 
+@@ -163,11 +168,12 @@ CTCPSocket :: CTCPSocket( ) : CSocket( ), m_Connected( false ), m_LastRecv( GetT
+ 	int iMode = 1;
+ 	ioctlsocket( m_Socket, FIONBIO, (u_long FAR *)&iMode );
+ #else
+-	fcntl( m_Socket, F_SETFL, fcntl( m_Socket, F_GETFL ) | O_NONBLOCK );
++	if( m_Socket != INVALID_SOCKET )
++		fcntl( m_Socket, F_SETFL, fcntl( m_Socket, F_GETFL ) | O_NONBLOCK );
+ #endif
+ }
+ 
+-CTCPSocket :: CTCPSocket( SOCKET nSocket, struct sockaddr_in nSIN ) : CSocket( nSocket, nSIN )
++CTCPSocket :: CTCPSocket( SOCKET nSocket, struct sockaddr_in nSIN ) : CSocket( nSocket, nSIN ), m_SendOffset( 0 ), m_SendBlocked( false )
+ {
+ 	m_Connected = true;
+ 	m_LastRecv = GetTime( );
+@@ -179,7 +185,8 @@ CTCPSocket :: CTCPSocket( SOCKET nSocket, struct sockaddr_in nSIN ) : CSocket( n
+ 	int iMode = 1;
+ 	ioctlsocket( m_Socket, FIONBIO, (u_long FAR *)&iMode );
+ #else
+-	fcntl( m_Socket, F_SETFL, fcntl( m_Socket, F_GETFL ) | O_NONBLOCK );
++	if( m_Socket != INVALID_SOCKET )
++		fcntl( m_Socket, F_SETFL, fcntl( m_Socket, F_GETFL ) | O_NONBLOCK );
+ #endif
+ }
+ 
+@@ -188,6 +195,27 @@ CTCPSocket :: ~CTCPSocket( )
+ 
+ }
+ 
++void CTCPSocket :: SetFD( fd_set *fd, fd_set *send_fd, int *nfds )
++{
++	if( m_Socket == INVALID_SOCKET )
++		return;
++
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++		return;
++#endif
++
++	FD_SET( m_Socket, fd );
++
++	if( send_fd && HasPendingSend( ) )
++		FD_SET( m_Socket, send_fd );
++
++#ifndef WIN32
++	if( m_Socket > *nfds )
++		*nfds = m_Socket;
++#endif
++}
++
+ void CTCPSocket :: Reset( )
+ {
+ 	CSocket :: Reset( );
+@@ -196,6 +224,8 @@ void CTCPSocket :: Reset( )
+ 	m_Connected = false;
+ 	m_RecvBuffer.clear( );
+ 	m_SendBuffer.clear( );
++	m_SendOffset = 0;
++	m_SendBlocked = false;
+ 	m_LastRecv = GetTime( );
+ 	m_LastSend = GetTime( );
+ 
+@@ -205,7 +235,8 @@ void CTCPSocket :: Reset( )
+ 	int iMode = 1;
+ 	ioctlsocket( m_Socket, FIONBIO, (u_long FAR *)&iMode );
+ #else
+-	fcntl( m_Socket, F_SETFL, fcntl( m_Socket, F_GETFL ) | O_NONBLOCK );
++	if( m_Socket != INVALID_SOCKET )
++		fcntl( m_Socket, F_SETFL, fcntl( m_Socket, F_GETFL ) | O_NONBLOCK );
+ #endif
+ 
+ 	if( !m_LogFile.empty( ) )
+@@ -223,12 +254,40 @@ void CTCPSocket :: Reset( )
+ 
+ void CTCPSocket :: PutBytes( string bytes )
+ {
+-	m_SendBuffer += bytes;
++	if( bytes.empty( ) )
++		return;
++
++	if( m_SendOffset >= m_SendBuffer.size( ) )
++	{
++		m_SendBuffer.clear( );
++		m_SendOffset = 0;
++	}
++	else if( m_SendOffset >= 65536 && m_SendOffset * 2 >= m_SendBuffer.size( ) )
++	{
++		m_SendBuffer.erase( 0, m_SendOffset );
++		m_SendOffset = 0;
++	}
++
++	m_SendBuffer.append( bytes );
+ }
+ 
+ void CTCPSocket :: PutBytes( BYTEARRAY bytes )
+ {
+-	m_SendBuffer += string( bytes.begin( ), bytes.end( ) );
++	if( bytes.empty( ) )
++		return;
++
++	if( m_SendOffset >= m_SendBuffer.size( ) )
++	{
++		m_SendBuffer.clear( );
++		m_SendOffset = 0;
++	}
++	else if( m_SendOffset >= 65536 && m_SendOffset * 2 >= m_SendBuffer.size( ) )
++	{
++		m_SendBuffer.erase( 0, m_SendOffset );
++		m_SendOffset = 0;
++	}
++
++	m_SendBuffer.append( reinterpret_cast<const char *>( &bytes[0] ), bytes.size( ) );
+ }
+ 
+ void CTCPSocket :: DoRecv( fd_set *fd )
+@@ -236,66 +295,101 @@ void CTCPSocket :: DoRecv( fd_set *fd )
+ 	if( m_Socket == INVALID_SOCKET || m_HasError || !m_Connected )
+ 		return;
+ 
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++		return;
++#endif
++
+ 	if( FD_ISSET( m_Socket, fd ) )
+ 	{
+-		// data is waiting, receive it
++		// drain available data in larger reads while keeping per-tick work bounded
+ 
+-		char buffer[1024];
+-		int c = recv( m_Socket, buffer, 1024, 0 );
+-		
+-		if( c > 0 )
++		char buffer[16384];
++		size_t totalRead = 0;
++
++		while( totalRead < 131072 )
+ 		{
+-			// success! add the received data to the buffer
++			int c = recv( m_Socket, buffer, sizeof( buffer ), 0 );
+ 
+-			if( !m_LogFile.empty( ) )
++			if( c > 0 )
+ 			{
+-				ofstream Log;
+-				Log.open( m_LogFile.c_str( ), ios :: app );
+-
+-				if( !Log.fail( ) )
++				if( !m_LogFile.empty( ) )
+ 				{
+-					Log << "					RECEIVE <<< " << UTIL_ByteArrayToHexString( UTIL_CreateByteArray( (unsigned char *)buffer, c ) ) << endl;
+-					Log.close( );
++					ofstream Log;
++					Log.open( m_LogFile.c_str( ), ios :: app );
++
++					if( !Log.fail( ) )
++					{
++						Log << "					RECEIVE <<< " << UTIL_ByteArrayToHexString( UTIL_CreateByteArray( (unsigned char *)buffer, c ) ) << endl;
++						Log.close( );
++					}
+ 				}
+-			}
+ 
+-			m_RecvBuffer += string( buffer, c );
+-			m_LastRecv = GetTime( );
+-		}
+-		else if( c == SOCKET_ERROR && GetLastError( ) != EWOULDBLOCK )
+-		{
+-			// receive error
++				m_RecvBuffer.append( buffer, (size_t)c );
++				m_LastRecv = GetTime( );
++				totalRead += (size_t)c;
+ 
+-			m_HasError = true;
 -			m_Error = GetLastError( );
-+			m_Error = GHostSocketLastError( );
- 			CONSOLE_Print( "[TCPSOCKET] error (recv) - " + GetErrorString( ) );
- 			return;
+-			CONSOLE_Print( "[TCPSOCKET] error (recv) - " + GetErrorString( ) );
+-			return;
+-		}
+-		else if( c == 0 )
+-		{
+-			// the other end closed the connection
+-
+-			CONSOLE_Print( "[TCPSOCKET] closed by remote host" );
+-			m_Connected = false;
++				if( (size_t)c < sizeof( buffer ) )
++					break;
++			}
++			else if( c == SOCKET_ERROR )
++			{
++				int err = GHostSocketLastError( );
++#ifndef WIN32
++				if( err == EINTR )
++					continue;
++				if( err == EWOULDBLOCK || err == EAGAIN )
++					break;
++#else
++				if( err == EWOULDBLOCK )
++					break;
++#endif
++				m_HasError = true;
++				m_Error = err;
++				CONSOLE_Print( "[TCPSOCKET] error (recv) - " + GetErrorString( ) );
++				return;
++			}
++			else
++			{
++				CONSOLE_Print( "[TCPSOCKET] closed by remote host" );
++				m_Connected = false;
++				return;
++			}
  		}
-@@ -311,12 +311,12 @@ void CTCPSocket :: DoSend( fd_set *send_fd )
- 			m_SendBuffer = m_SendBuffer.substr( s );
+ 	}
+ }
+ 
+ void CTCPSocket :: DoSend( fd_set *send_fd )
+ {
+-	if( m_Socket == INVALID_SOCKET || m_HasError || !m_Connected || m_SendBuffer.empty( ) )
++	if( m_Socket == INVALID_SOCKET || m_HasError || !m_Connected )
++		return;
++
++	if( !HasPendingSend( ) )
++	{
++		m_SendBlocked = false;
++		return;
++	}
++
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++		return;
++#endif
++
++	bool writable = ( send_fd == NULL || FD_ISSET( m_Socket, send_fd ) );
++
++	if( writable )
++		m_SendBlocked = false;
++	else if( m_SendBlocked )
+ 		return;
+ 
+-	if( FD_ISSET( m_Socket, send_fd ) )
++	while( HasPendingSend( ) )
+ 	{
+-		// socket is ready, send it
++		size_t remaining = m_SendBuffer.size( ) - m_SendOffset;
++		int toSend = remaining > 262144 ? 262144 : (int)remaining;
++		int s = send( m_Socket, m_SendBuffer.data( ) + m_SendOffset, toSend, MSG_NOSIGNAL );
+ 
+-		int s = send( m_Socket, m_SendBuffer.c_str( ), (int)m_SendBuffer.size( ), MSG_NOSIGNAL );
+-		
+ 		if( s > 0 )
+ 		{
+-			// success! only some of the data may have been sent, remove it from the buffer
+-
+ 			if( !m_LogFile.empty( ) )
+ 			{
+ 				ofstream Log;
+@@ -303,23 +397,55 @@ void CTCPSocket :: DoSend( fd_set *send_fd )
+ 
+ 				if( !Log.fail( ) )
+ 				{
+-					Log << "SEND >>> " << UTIL_ByteArrayToHexString( BYTEARRAY( m_SendBuffer.begin( ), m_SendBuffer.begin( ) + s ) ) << endl;
++					Log << "SEND >>> " << UTIL_ByteArrayToHexString( BYTEARRAY( m_SendBuffer.begin( ) + m_SendOffset, m_SendBuffer.begin( ) + m_SendOffset + s ) ) << endl;
+ 					Log.close( );
+ 				}
+ 			}
+ 
+-			m_SendBuffer = m_SendBuffer.substr( s );
++			m_SendOffset += (size_t)s;
  			m_LastSend = GetTime( );
++
++			if( m_SendOffset >= m_SendBuffer.size( ) )
++			{
++				m_SendBuffer.clear( );
++				m_SendOffset = 0;
++				m_SendBlocked = false;
++				break;
++			}
++			else if( m_SendOffset >= 65536 && m_SendOffset * 2 >= m_SendBuffer.size( ) )
++			{
++				m_SendBuffer.erase( 0, m_SendOffset );
++				m_SendOffset = 0;
++			}
  		}
 -		else if( s == SOCKET_ERROR && GetLastError( ) != EWOULDBLOCK )
-+		else if( s == SOCKET_ERROR && GHostSocketLastError( ) != EWOULDBLOCK )
++		else if( s == SOCKET_ERROR )
  		{
- 			// send error
- 
+-			// send error
+-
++			int err = GHostSocketLastError( );
++#ifndef WIN32
++			if( err == EINTR )
++				continue;
++			if( err == EWOULDBLOCK || err == EAGAIN )
++			{
++				m_SendBlocked = true;
++				break;
++			}
++#else
++			if( err == EWOULDBLOCK )
++			{
++				m_SendBlocked = true;
++				break;
++			}
++#endif
  			m_HasError = true;
 -			m_Error = GetLastError( );
-+			m_Error = GHostSocketLastError( );
++			m_Error = err;
  			CONSOLE_Print( "[TCPSOCKET] error (send) - " + GetErrorString( ) );
  			return;
  		}
-@@ -386,7 +386,7 @@ void CTCPClient :: Connect( string localaddress, string address, uint16_t port )
++		else
++		{
++			m_SendBlocked = true;
++			break;
++		}
+ 	}
+ }
+ 
+@@ -361,6 +487,21 @@ void CTCPClient :: Reset( )
+ 	m_Connecting = false;
+ }
+ 
++void CTCPClient :: SetFD( fd_set *fd, fd_set *send_fd, int *nfds )
++{
++	CTCPSocket :: SetFD( fd, send_fd, nfds );
++
++	if( m_Socket == INVALID_SOCKET || !m_Connecting || !send_fd )
++		return;
++
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++		return;
++#endif
++
++	FD_SET( m_Socket, send_fd );
++}
++
+ void CTCPClient :: Disconnect( )
+ {
+ 	CTCPSocket :: Disconnect( );
+@@ -386,7 +527,7 @@ void CTCPClient :: Connect( string localaddress, string address, uint16_t port )
  		if( bind( m_Socket, (struct sockaddr *)&LocalSIN, sizeof( LocalSIN ) ) == SOCKET_ERROR )
  		{
  			m_HasError = true;
@@ -5119,7 +6302,7 @@ index 9198e6b..e8f181e 100644
  			CONSOLE_Print( "[TCPCLIENT] error (bind) - " + GetErrorString( ) );
  			return;
  		}
-@@ -416,12 +416,12 @@ void CTCPClient :: Connect( string localaddress, string address, uint16_t port )
+@@ -416,12 +557,12 @@ void CTCPClient :: Connect( string localaddress, string address, uint16_t port )
  
  	if( connect( m_Socket, (struct sockaddr *)&m_SIN, sizeof( m_SIN ) ) == SOCKET_ERROR )
  	{
@@ -5134,8 +6317,44 @@ index 9198e6b..e8f181e 100644
  			CONSOLE_Print( "[TCPCLIENT] error (connect) - " + GetErrorString( ) );
  			return;
  		}
-@@ -452,7 +452,7 @@ bool CTCPClient :: CheckConnect( )
+@@ -435,6 +576,15 @@ bool CTCPClient :: CheckConnect( )
+ 	if( m_Socket == INVALID_SOCKET || m_HasError || !m_Connecting )
+ 		return false;
+ 
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++	{
++		m_HasError = true;
++		m_Error = EMFILE;
++		return false;
++	}
++#endif
++
+ 	fd_set fd;
+ 	FD_ZERO( &fd );
+ 	FD_SET( m_Socket, &fd );
+@@ -445,14 +595,25 @@ bool CTCPClient :: CheckConnect( )
+ 
+ 	// check if the socket is connected
+ 
++	int rc;
++	do
++	{
+ #ifdef WIN32
+-	if( select( 1, NULL, &fd, NULL, &tv ) == SOCKET_ERROR )
++		rc = select( 1, NULL, &fd, NULL, &tv );
+ #else
+-	if( select( m_Socket + 1, NULL, &fd, NULL, &tv ) == SOCKET_ERROR )
++		rc = select( m_Socket + 1, NULL, &fd, NULL, &tv );
  #endif
++	}
++#ifndef WIN32
++	while( rc == SOCKET_ERROR && GHostSocketLastError( ) == EINTR );
++#else
++	while( false );
++#endif
++
++	if( rc == SOCKET_ERROR )
  	{
  		m_HasError = true;
 -		m_Error = GetLastError( );
@@ -5143,7 +6362,7 @@ index 9198e6b..e8f181e 100644
  		return false;
  	}
  
-@@ -508,7 +508,7 @@ bool CTCPServer :: Listen( string address, uint16_t port )
+@@ -508,17 +669,17 @@ bool CTCPServer :: Listen( string address, uint16_t port )
  	if( bind( m_Socket, (struct sockaddr *)&m_SIN, sizeof( m_SIN ) ) == SOCKET_ERROR )
  	{
  		m_HasError = true;
@@ -5152,8 +6371,12 @@ index 9198e6b..e8f181e 100644
  		CONSOLE_Print( "[TCPSERVER] error (bind) - " + GetErrorString( ) );
  		return false;
  	}
-@@ -518,7 +518,7 @@ bool CTCPServer :: Listen( string address, uint16_t port )
- 	if( listen( m_Socket, 8 ) == SOCKET_ERROR )
+ 
+-	// listen, queue length 8
++	// listen, queue length 64
+ 
+-	if( listen( m_Socket, 8 ) == SOCKET_ERROR )
++	if( listen( m_Socket, 64 ) == SOCKET_ERROR )
  	{
  		m_HasError = true;
 -		m_Error = GetLastError( );
@@ -5161,7 +6384,34 @@ index 9198e6b..e8f181e 100644
  		CONSOLE_Print( "[TCPSERVER] error (listen) - " + GetErrorString( ) );
  		return false;
  	}
-@@ -722,7 +722,7 @@ bool CUDPServer :: Bind( struct sockaddr_in sin )
+@@ -531,6 +692,11 @@ CTCPSocket *CTCPServer :: Accept( fd_set *fd )
+ 	if( m_Socket == INVALID_SOCKET || m_HasError )
+ 		return NULL;
+ 
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++		return NULL;
++#endif
++
+ 	if( FD_ISSET( m_Socket, fd ) )
+ 	{
+ 		// a connection is waiting, accept it
+@@ -549,6 +715,14 @@ CTCPSocket *CTCPServer :: Accept( fd_set *fd )
+ 		}
+ 		else
+ 		{
++#ifndef WIN32
++			if( NewSocket < 0 || NewSocket >= FD_SETSIZE )
++			{
++				closesocket( NewSocket );
++				CONSOLE_Print( "[TCPSERVER] rejected connection exceeding FD_SETSIZE" );
++				return NULL;
++			}
++#endif
+ 			// success! return the new socket
+ 
+ 			return new CTCPSocket( NewSocket, Addr );
+@@ -722,7 +896,7 @@ bool CUDPServer :: Bind( struct sockaddr_in sin )
  	if( bind( m_Socket, (struct sockaddr *)&m_SIN, sizeof( m_SIN ) ) == SOCKET_ERROR )
  	{
  		m_HasError = true;
@@ -5170,23 +6420,43 @@ index 9198e6b..e8f181e 100644
  		CONSOLE_Print( "[UDPSERVER] error (bind) - " + GetErrorString( ) );
  		return false;
  	}
-@@ -776,12 +776,12 @@ void CUDPServer :: RecvFrom( fd_set *fd, struct sockaddr_in *sin, string *messag
+@@ -756,6 +930,11 @@ void CUDPServer :: RecvFrom( fd_set *fd, struct sockaddr_in *sin, string *messag
+ 	if( m_Socket == INVALID_SOCKET || m_HasError || !sin || !message )
+ 		return;
+ 
++#ifndef WIN32
++	if( m_Socket < 0 || m_Socket >= FD_SETSIZE )
++		return;
++#endif
++
+ 	int AddrLen = sizeof( *sin );
+ 
+ 	if( FD_ISSET( m_Socket, fd ) )
+@@ -776,12 +955,20 @@ void CUDPServer :: RecvFrom( fd_set *fd, struct sockaddr_in *sin, string *messag
  
  			*message = string( buffer, c );
  		}
 -		else if( c == SOCKET_ERROR && GetLastError( ) != EWOULDBLOCK )
-+		else if( c == SOCKET_ERROR && GHostSocketLastError( ) != EWOULDBLOCK )
++		else if( c == SOCKET_ERROR )
  		{
++			int err = GHostSocketLastError( );
++#ifndef WIN32
++			if( err == EWOULDBLOCK || err == EAGAIN || err == EINTR )
++				return;
++#else
++			if( err == EWOULDBLOCK )
++				return;
++#endif
  			// receive error
  
  			m_HasError = true;
 -			m_Error = GetLastError( );
-+			m_Error = GHostSocketLastError( );
++			m_Error = err;
  			CONSOLE_Print( "[UDPSERVER] error (recvfrom) - " + GetErrorString( ) );
  		}
  	}
 diff --git a/ghost/socket.h b/ghost/socket.h
-index 8fa879b..c5492a1 100644
+index 8fa879b..92634cf 100644
 --- a/ghost/socket.h
 +++ b/ghost/socket.h
 @@ -80,7 +80,11 @@
@@ -5202,6 +6472,40 @@ index 8fa879b..c5492a1 100644
  #endif
  
  #ifndef INADDR_NONE
+@@ -136,6 +140,8 @@ protected:
+ private:
+ 	string m_RecvBuffer;
+ 	string m_SendBuffer;
++	size_t m_SendOffset;
++	bool m_SendBlocked;
+ 	uint32_t m_LastRecv;
+ 	uint32_t m_LastSend;
+ 
+@@ -145,12 +151,15 @@ public:
+ 	virtual ~CTCPSocket( );
+ 
+ 	virtual void Reset( );
++	virtual void SetFD( fd_set *fd, fd_set *send_fd, int *nfds );
+ 	virtual bool GetConnected( )				{ return m_Connected; }
+ 	virtual string *GetBytes( )					{ return &m_RecvBuffer; }
+ 	virtual void PutBytes( string bytes );
+ 	virtual void PutBytes( BYTEARRAY bytes );
+ 	virtual void ClearRecvBuffer( )				{ m_RecvBuffer.clear( ); }
+-	virtual void ClearSendBuffer( )				{ m_SendBuffer.clear( ); }
++	virtual void ClearSendBuffer( )				{ m_SendBuffer.clear( ); m_SendOffset = 0; m_SendBlocked = false; }
++	virtual size_t GetSendQueueSize( ) const	{ return m_SendBuffer.size( ) - m_SendOffset; }
++	virtual bool HasPendingSend( ) const		{ return m_SendOffset < m_SendBuffer.size( ); }
+ 	virtual uint32_t GetLastRecv( )				{ return m_LastRecv; }
+ 	virtual uint32_t GetLastSend( )				{ return m_LastSend; }
+ 	virtual void DoRecv( fd_set *fd );
+@@ -174,6 +183,7 @@ public:
+ 	virtual ~CTCPClient( );
+ 
+ 	virtual void Reset( );
++	virtual void SetFD( fd_set *fd, fd_set *send_fd, int *nfds );
+ 	virtual void Disconnect( );
+ 	virtual bool GetConnecting( )												{ return m_Connecting; }
+ 	virtual void Connect( string localaddress, string address, uint16_t port );
 diff --git a/ghost/sqlite3.c b/ghost/sqlite3.c
 index f69816e..e36c0f5 100644
 --- a/ghost/sqlite3.c

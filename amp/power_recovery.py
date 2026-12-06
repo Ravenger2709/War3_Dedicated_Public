@@ -240,11 +240,15 @@ def recover(root, expected_boot):
     try:
         entry = lease._catalog['journals'][-1]
         # Load the stored cycle, not a possibly edited operator rotation.
-        cursor = CycleState.__new__(CycleState)
-        cursor.path, cursor.db_path, cursor.lease = lease.cursor, lease.cursor.with_name('cursor.json.sqlite3'), lease
-        old = cursor._load_db() if cursor.db_path.exists() else private_json(cursor.path)
-        cursor._validate(old)
-        cursor = CycleState(lease.cursor, old['cycle'], lease=lease)
+        open_existing = getattr(CycleState, 'open_for_amendment', None)
+        if open_existing is not None:
+            cursor = open_existing(lease.cursor, lease)
+        else:
+            cursor = CycleState.__new__(CycleState)
+            cursor.path, cursor.db_path, cursor.lease = lease.cursor, lease.cursor.with_name('cursor.json.sqlite3'), lease
+            old = cursor._load_db() if cursor.db_path.exists() or cursor.db_path.is_symlink() else private_json(cursor.path)
+            cursor._validate(old)
+            cursor = CycleState(lease.cursor, old['cycle'], lease=lease)
         names = sorted(os.listdir(lease.journal_fd))
         claim = root / ('native-launch-' + entry['name'] + '.json')
         claimed = claim.exists() or claim.is_symlink()
@@ -301,10 +305,20 @@ def recover(root, expected_boot):
                         known = cursor._find_catalog_close(generation, event['host_counter'])
                         identity = (event['request_id'], event['manifest_sha256'], event['catalog_index'])
                         require(known == identity or q is not None and q['digest'] == event['manifest_sha256']
-                                and any(r is not None and (r['request_id'], r['index'], r['counter']) ==
-                                        (event['request_id'], event['catalog_index'], event['host_counter'])
+                                and any(r is not None
+                                        and (r['request_id'], r['index']) == (event['request_id'], event['catalog_index'])
+                                        and r['counter'] in (None, event['host_counter'])
                                         for r in (q['pending'], q['completed'])))
-                    cursor.consume_close(event)
+                    allow_unbound_idle = (
+                        event['version'] == 3 and cursor.state['pending'] is None
+                        and q is not None and q['pending'] is not None
+                        and q['pending'].get('request_id') == event['request_id']
+                        and q['pending'].get('status') == 'staged'
+                    )
+                    if allow_unbound_idle:
+                        cursor.consume_close(event, allow_unbound_idle=True)
+                    else:
+                        cursor.consume_close(event)
         else:
             # Before the child binding was durable, no reservation/event can exist.
             require(not names and cursor.state['pending'] is None and saved is not None)

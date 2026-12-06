@@ -56,6 +56,7 @@
     "lobby_refresh_enabled": true,
     "lobby_refresh_interval": 10,
     "lobby_message_interval": 20,
+    "help_message_interval": 1200,
     "lobby_refresh_mode": "slot_toggle",
     "autohost_enabled": true,
     "reconnect_enabled": true,

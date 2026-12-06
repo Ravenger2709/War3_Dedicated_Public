@@ -42,7 +42,7 @@
   },
   {
     "DisplayName": "Lobby message interval (seconds)",
-    "Description": "Global shared cadence for periodic auto-start, !vote and !help reminders, in seconds. Applies to every preset on next AMP Start/Restart.",
+    "Description": "Global shared cadence for periodic auto-start and !vote lobby reminders, in seconds. Applies to every preset on next AMP Start/Restart.",
     "Category": "War3_Dedicated:sports_esports",
     "FieldName": "lobby_message_interval",
     "ParamFieldName": "lobby_message_interval",
@@ -53,6 +53,21 @@
     "InputType": "number",
     "minValue": "10",
     "maxValue": "3600",
+    "Subcategory": "Lobby / Messages:chat:35"
+  },
+  {
+    "DisplayName": "Help message interval (seconds)",
+    "Description": "Global cadence for periodic !help reminders in lobby and match chat, in seconds (default 1200 = 20 minutes). Applies to every preset on next AMP Start/Restart.",
+    "Category": "War3_Dedicated:sports_esports",
+    "FieldName": "help_message_interval",
+    "ParamFieldName": "help_message_interval",
+    "DefaultValue": "1200",
+    "IncludeInCommandLine": false,
+    "Required": true,
+    "EnumValues": {},
+    "InputType": "number",
+    "minValue": "10",
+    "maxValue": "7200",
     "Subcategory": "Lobby / Messages:chat:35"
   },
   {

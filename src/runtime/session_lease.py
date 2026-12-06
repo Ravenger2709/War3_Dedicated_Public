@@ -12,17 +12,69 @@ import stat
 import threading
 from pathlib import Path
 
-from .lifecycle import _open_directory, _check_directory
 from .files import atomic_json, private_json
+from .fs_primitives import check_dir_identity, open_dir_nofollow, sync_dir
 
 
 class SessionLeaseError(RuntimeError):
     pass
 
 
+def _open_directory(path):
+    return open_dir_nofollow(
+        path,
+        error=RuntimeError,
+        invalid_text_message='journal path must be an absolute text path',
+        invalid_path_message='invalid journal directory path',
+        mode_message='journal directory must be owned by the effective UID and mode 0700',
+    )
+
+
+def _check_directory(path, held_fd):
+    check_dir_identity(
+        path,
+        held_fd,
+        error=RuntimeError,
+        replaced_message='journal directory was replaced',
+        invalid_text_message='journal path must be an absolute text path',
+        invalid_path_message='invalid journal directory path',
+        mode_message='journal directory must be owned by the effective UID and mode 0700',
+    )
+
+
 _MARKER = '.phase4-managed-session'
 _CONTENTS = b'phase4-managed-session-v1\n'
 _CATALOG = '.phase4-journals.json'
+_LOCK = re.compile(r'lock:[ \t]+[0-9]+:[ \t]+FLOCK[ \t]+ADVISORY[ \t]+WRITE[ \t]+'
+                   r'([0-9]+)[ \t]+([0-9a-f]{1,8}):([0-9a-f]{1,8}):([0-9]+)[ \t]+0[ \t]+EOF')
+
+
+def _btrfs_mount_device(fdinfo):
+    ids = [line.partition(':')[2].strip() for line in fdinfo if line.startswith('mnt_id:')]
+    if len(ids) != 1 or re.fullmatch(r'[1-9][0-9]{0,9}', ids[0]) is None:
+        return None
+    mount_id = int(ids[0])
+    device = None
+    with open('/proc/self/mountinfo', encoding='ascii', errors='surrogateescape') as source:
+        for line in source:
+            fields = line.split(None, 1)
+            if (not fields or re.fullmatch(r'[0-9]{1,10}', fields[0]) is None
+                    or int(fields[0]) != mount_id):
+                continue
+            before, separator, after = line.partition(' - ')
+            mount, filesystem = before.split(), after.split()
+            if (device is not None or not separator or len(mount) < 6
+                    or len(filesystem) != 3 or filesystem[0] != 'btrfs'
+                    or re.fullmatch(r'[1-9][0-9]{0,9}', mount[1]) is None
+                    or not mount[3].startswith('/') or not mount[4].startswith('/')
+                    or mount[5].split(',', 1)[0] not in ('ro', 'rw')
+                    or filesystem[2].split(',', 1)[0] not in ('ro', 'rw')):
+                return None
+            numbers = re.fullmatch(r'([0-9]{1,10}):([0-9]{1,10})', mount[2])
+            if numbers is None:
+                return None
+            device = tuple(map(int, numbers.groups()))
+    return device
 
 
 def _marker(root):
@@ -120,17 +172,45 @@ class SessionLease:
                     or type(entry['inode']) is not int or entry['inode'] <= 0):
                 raise SessionLeaseError('journal catalog rejected')
             names.add(entry['name'])
-            fd = _open_directory(str(self.root / entry['name']))
             try:
-                info = os.fstat(fd)
-                if (info.st_dev, info.st_ino) != (entry['device'], entry['inode']):
-                    raise SessionLeaseError('retained journal identity changed')
-            finally:
-                os.close(fd)
+                info = os.stat(entry['name'], dir_fd=self.fd, follow_symlinks=False)
+            except OSError as exc:
+                raise SessionLeaseError('retained journal identity changed') from exc
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700
+                    or (info.st_dev, info.st_ino) != (entry['device'], entry['inode'])):
+                raise SessionLeaseError('retained journal identity changed')
         disk_names = {name for name in os.listdir(self.fd) if name == 'journal' or name.startswith('journal-')}
         if disk_names != names:
             raise SessionLeaseError('unlisted journal directory')
         return value
+
+    @property
+    def native_reader(self):
+        return self._native_reader
+
+    @property
+    def native_generation(self):
+        return self._native_generation
+
+    @property
+    def journal_count(self):
+        return len(self._catalog['journals'])
+
+    def claim_reader(self):
+        self.check()
+        if self._reader_claimed or any(name.startswith(('session-', '.session-'))
+                                       for name in os.listdir(self.journal_fd)):
+            return False
+        self._reader_claimed = True
+        return True
+
+    def bind_reader(self, reader, generation):
+        self._native_reader = reader
+        self._native_generation = generation
+
+    def advance_journal(self):
+        return self._advance_journal()
 
     def _advance_journal(self):
         """Publish a fresh journal slot after the caller verified handoff."""
@@ -142,25 +222,32 @@ class SessionLease:
         new_fd = None
         try:
             os.fsync(self.fd)
-            new_fd = _open_directory(str(self.root/name))
+            new_fd = _open_directory(str(self.root / name))
             info = os.fstat(new_fd)
             catalog = {'version': 1, 'journals': self._catalog['journals'] +
-                       [{'name':name,'device':info.st_dev,'inode':info.st_ino}]}
-            atomic_json(self.root/_CATALOG,catalog)
+                       [{'name': name, 'device': info.st_dev, 'inode': info.st_ino}]}
+            atomic_json(self.root / _CATALOG, catalog)
             os.fsync(self.fd)
             old_fd = self.journal_fd
+            old_reader = self._native_reader
             self._catalog = catalog
-            self.journal = self.root/name
+            self.journal = self.root / name
             self.journal_fd = new_fd
             new_fd = None
             self._native_reader = None
             self._native_generation = None
             self._reader_claimed = False
+            if old_reader is not None:
+                try:
+                    old_reader.close()
+                except OSError:
+                    pass
             os.close(old_fd)
             self.check()
             return self.journal
         finally:
-            if new_fd is not None:os.close(new_fd)
+            if new_fd is not None:
+                os.close(new_fd)
 
     def check(self, journal=None, cursor=None):
         if self.fd is None or self.journal_fd is None or self.owner_pid != os.getpid() or self.owner_thread != threading.get_ident():
@@ -171,11 +258,14 @@ class SessionLease:
                 lines = source.read(65537)
             if len(lines) > 65536:
                 raise SessionLeaseError('lease fdinfo too large')
-            lock = f'FLOCK  ADVISORY  WRITE {self.owner_pid} '
-            device = f'{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}'
-            if not any(line.startswith('lock:') and lock in line and
-                       line.split()[-3:] == [device, '0', 'EOF']
-                       for line in lines.splitlines()):
+            fdinfo = lines.splitlines()
+            devices = [(int(match[2], 16), int(match[3], 16)) for line in fdinfo
+                       if (match := _LOCK.fullmatch(line)) is not None
+                       and match[1] == str(self.owner_pid) and match[4] == str(info.st_ino)]
+            device = (os.major(info.st_dev), os.minor(info.st_dev))
+            # Btrfs may expose a subvolume device in fstat while fdinfo's
+            # lock reports the mount superblock device. Use this FD's mount ID.
+            if device not in devices and (len(devices) != 1 or devices[0] != _btrfs_mount_device(fdinfo)):
                 raise SessionLeaseError('lease lock not held by this descriptor')
             _check_directory(str(self.root), self.fd)
             if self._read_catalog() != self._catalog:
@@ -187,7 +277,7 @@ class SessionLease:
                 raise SessionLeaseError('journal outside session')
             if cursor is not None and Path(os.path.abspath(os.fspath(cursor))) != self.cursor:
                 raise SessionLeaseError('cursor outside session')
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, ValueError, UnicodeError) as exc:
             if isinstance(exc, SessionLeaseError):
                 raise
             raise SessionLeaseError('session identity unavailable') from exc

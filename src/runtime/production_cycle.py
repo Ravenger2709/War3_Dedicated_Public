@@ -10,6 +10,7 @@ import os
 
 from .cycle_coordinator import CycleCoordinator
 from .cycle_state import CycleState
+from .fs_primitives import check_dir_identity, open_dir_nofollow
 from .session_lease import SessionLease
 
 
@@ -104,23 +105,61 @@ class ProductionCycleControl:
     def pin_launch_ipc(self, ipc_directory):
         """Pin the private launch directory before the native process exists."""
         from pathlib import Path
-        from .lifecycle import _open_directory, _check_directory
         self.lease.check()
         ipc = Path(os.path.abspath(os.fspath(ipc_directory)))
         if (not self._launch_claimed or self._ipc_fd is not None or ipc.parent != self.lease.root
                 or ipc.name != 'ipc-' + self.lease.journal.name):
             raise ValueError('CYCLE_IPC_PATH_REJECTED')
-        fd = _open_directory(str(ipc))
+        fd = open_dir_nofollow(str(ipc), error=ValueError)
         try:
-            _check_directory(str(ipc), fd)
-            if os.listdir(fd):raise ValueError('CYCLE_IPC_NOT_EMPTY')
+            check_dir_identity(str(ipc), fd, error=ValueError)
+            if os.listdir(fd):
+                raise ValueError('CYCLE_IPC_NOT_EMPTY')
             os.fsync(fd)
             self.lease.check()
-            _check_directory(str(ipc), fd)
+            check_dir_identity(str(ipc), fd, error=ValueError)
         except BaseException:
             os.close(fd)
             raise
         self._ipc_fd, self._ipc_path = fd, ipc
+
+    def release_launch_ipc(self):
+        """Close pinned IPC directory descriptor after a failed launch attempt.
+
+        Keeps ``_launch_claimed`` latched so ambiguous attempts are never reused.
+        """
+        if self._ipc_fd is not None:
+            try:
+                os.close(self._ipc_fd)
+            finally:
+                self._ipc_fd = None
+                self._ipc_path = None
+
+    def spawn_blocker(self):
+        """Return None when native spawn is permitted, else a fixed blocker code."""
+        if self._launch_claimed:
+            return 'launch_claimed'
+        if self._ipc_fd is not None:
+            return 'ipc_fd_open'
+        if self.state.state['pending'] is not None:
+            return 'pending_reservation'
+        if self.catalog is not None and self.catalog.data['pending'] is not None:
+            return 'catalog_pending'
+        if self._exited_child is not None:
+            return 'awaiting_exit_handoff'
+        try:
+            self.lease.check()
+            if os.listdir(self.lease.journal_fd):
+                return 'journal_not_empty'
+            claim = self.lease.root / ('native-launch-' + self.lease.journal.name + '.json')
+            if claim.exists() or claim.is_symlink():
+                return 'launch_claim_present'
+            ipc_dir = self.lease.root / ('ipc-' + self.lease.journal.name)
+            if ipc_dir.exists() or ipc_dir.is_symlink():
+                return 'ipc_dir_present'
+        except (OSError, RuntimeError, ValueError):
+            return 'lease_unavailable'
+        return None
 
     def bind_native(self, child, raw_line):
         """Persist startup read by the controller's authenticated child reader."""
@@ -130,7 +169,7 @@ class ProductionCycleControl:
         reader = NativeSessionReader(child.session_owner, self.lease, child.session_executable,
                                      ipc_binding=(self._ipc_fd, self._ipc_path) if self._ipc_fd is not None else None)
         try:
-            binding = reader._persist_owned_line(raw_line)
+            binding = reader.persist_owned_line(raw_line)
         except BaseException:
             reader.close()
             raise
@@ -149,11 +188,11 @@ class ProductionCycleControl:
         from .cycle_driver import CycleDriver
         from .preload_manifest import StartupBundle, _LIMIT, parse_startup_manifest
 
-        generation = self.lease._native_generation
+        generation = self.lease.native_generation
         self.lease.require_native(generation)
         if (self.catalog is not None or self.driver is not None
                 or child.session_reader is None
-                or child.session_reader is not self.lease._native_reader
+                or child.session_reader is not self.lease.native_reader
                 or child.session_owner is not child.session_reader.child
                 or child.preload is not bundle or type(bundle) is not StartupBundle
                 or self.state.state['pending'] is not None):
@@ -176,8 +215,8 @@ class ProductionCycleControl:
             raise ValueError('CYCLE_IPC_PATH_REJECTED')
         if self._ipc_fd is None or self._ipc_path != ipc:
             raise ValueError('CYCLE_IPC_UNAVAILABLE')
-        record=child.session_reader._session_record
-        pinned=os.fstat(self._ipc_fd)
+        record = child.session_reader.session_record
+        pinned = os.fstat(self._ipc_fd)
         if (type(record) is not dict or record.get('version') != 2
                 or (record.get('ipc_device'),record.get('ipc_inode')) != (pinned.st_dev,pinned.st_ino)):
             raise ValueError('CYCLE_IPC_IDENTITY_MISMATCH')
@@ -196,16 +235,15 @@ class ProductionCycleControl:
 
     def check_ipc(self):
         """Detect replacement while the leased supervisor owns the session."""
-        from .lifecycle import _check_directory
         self.lease.check()
         if self._ipc_fd is None or self._ipc_path is None:
             raise ValueError('CYCLE_IPC_UNAVAILABLE')
-        _check_directory(str(self._ipc_path), self._ipc_fd)
+        check_dir_identity(str(self._ipc_path), self._ipc_fd, error=ValueError)
 
     def prepare_controlled_stop(self, child):
         """Record the owned, running session leader before an operator stop."""
-        reader = self.lease._native_reader
-        generation = self.lease._native_generation
+        reader = self.lease.native_reader
+        generation = self.lease.native_generation
         if reader is None or child is not reader.child:
             raise ValueError('CYCLE_EXIT_NOT_VERIFIED')
         self.lease.require_native(generation)
@@ -222,10 +260,11 @@ class ProductionCycleControl:
         This is not containment against a process that escapes the group or
         delegates a descriptor. Unexpected exit and ambiguous checks fail closed.
         """
-        reader = self.lease._native_reader
+        reader = getattr(self.lease, 'native_reader', getattr(self.lease, '_native_reader', None))
         child = reader.child if reader is not None else None
+        verified_exit = getattr(child, 'verified_exit', getattr(child, '_verified_exit', None)) if child is not None else None
         if (child is None or self._controlled_stop_identity != child.identity or
-                child._verified_exit != (child.identity, 0)):
+                verified_exit != (child.identity, 0)):
             raise ValueError('CYCLE_WRITER_SCOPE_UNPROVEN')
         try:
             os.killpg(child.identity.pid, 0)
@@ -243,10 +282,10 @@ class ProductionCycleControl:
         from .writer_observation import _load_binding
         from .journal_audit import audit
         self.lease.check()
-        reader = self.lease._native_reader
-        generation = self.lease._native_generation
-        if (reader is None or child is not reader.child or child._verified_exit is None
-                or child._verified_exit[0] != child.identity
+        reader = self.lease.native_reader
+        generation = self.lease.native_generation
+        if (reader is None or child is not reader.child or child.verified_exit is None
+                or child.verified_exit[0] != child.identity
                 or _load_binding(self.lease, generation) != child.identity):
             raise ValueError('CYCLE_EXIT_NOT_VERIFIED')
         # A pidfd wait alone cannot exclude inherited or delegated writers.
@@ -256,7 +295,7 @@ class ProductionCycleControl:
         self.coordinator.consume()
         if self.driver is not None:
             self.driver._retire()
-        inventory = audit(self.lease,generation)
+        inventory = audit(self.lease, generation)
         for item in inventory:
             if self.state.state['version'] != 3:
                 raise ValueError('CYCLE_HISTORY_MISMATCH')
@@ -264,24 +303,24 @@ class ProductionCycleControl:
             if not item.acknowledged or item.pending:
                 raise ValueError('CYCLE_JOURNAL_NOT_DRAINED')
             if event.event == 'game_started':
-                if self.state._find_external('match_id',generation,event.match_id) != (event.host_counter,event.match_id):
+                if self.state._find_external('match_id', generation, event.match_id) != (event.host_counter, event.match_id):
                     raise ValueError('CYCLE_HISTORY_MISMATCH')
-            elif not self.state._find_closed(generation,event.host_counter):
+            elif not self.state._find_closed(generation, event.host_counter):
                 raise ValueError('CYCLE_HISTORY_MISMATCH')
-            elif event.version in (2,3) and self.state._find_catalog_close(generation,event.host_counter) != (
-                    event.request_id,event.manifest_sha256,event.catalog_index):
+            elif event.version in (2, 3) and self.state._find_catalog_close(generation, event.host_counter) != (
+                    event.request_id, event.manifest_sha256, event.catalog_index):
                 raise ValueError('CYCLE_HISTORY_MISMATCH')
-            if event.event == 'lobby_closed' and self.state._find_idle(generation,event.host_counter) != (event.version == 3):
+            if event.event == 'lobby_closed' and self.state._find_idle(generation, event.host_counter) != (event.version == 3):
                 raise ValueError('CYCLE_HISTORY_MISMATCH')
         if self.state.state['pending'] is not None:
             raise ValueError('CYCLE_PENDING_UNRESOLVED')
         if self.catalog is not None and self.catalog.data['pending'] is not None:
             raise ValueError('CYCLE_CATALOG_PENDING_UNRESOLVED')
-        path = self.lease._advance_journal()
+        path = self.lease.advance_journal()
         self._launch_claimed = False
         self._ipc_provisioned = False
         self._controlled_stop_identity = None
-        self.coordinator = CycleCoordinator(self.state,path)
+        self.coordinator = CycleCoordinator(self.state, path)
         self.catalog = None
         self.driver = None
         self.max_games = None
@@ -292,8 +331,8 @@ class ProductionCycleControl:
 
     def note_native_exit(self, child):
         """Remember only an exit verified by this same OwnedChild.wait()."""
-        reader = self.lease._native_reader
-        if reader is None or child is not reader.child or child._verified_exit is None:
+        reader = self.lease.native_reader
+        if reader is None or child is not reader.child or child.verified_exit is None:
             raise ValueError('CYCLE_EXIT_NOT_VERIFIED')
         self._exited_child = child
 
@@ -303,7 +342,7 @@ class ProductionCycleControl:
             self.check_ipc()
         result = self.coordinator.consume()
         driver_state = None
-        reader = self.lease._native_reader
+        reader = self.lease.native_reader
         if (self.driver is not None and (self._exited_child is not None or
                 reader is not None and reader.child.is_running())):
             # Retiring committed journal history needs no lobby observation.

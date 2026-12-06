@@ -49,8 +49,16 @@ def owned_file(path,limit=4096):
             if info.st_nlink==0 and attempt<2:continue
             if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_nlink!=1 or stat.S_IMODE(info.st_mode)!=0o600 or info.st_size>limit:
                 raise RelayError('RELAY_PRIVATE_INPUT_REJECTED')
-            data=os.read(fd,limit+1)
-            if len(data)!=info.st_size:raise RelayError('RELAY_PRIVATE_INPUT_CHANGED')
+            chunks=[]
+            remaining=limit+1
+            while remaining>0:
+                part=os.read(fd,remaining)
+                if not part:break
+                chunks.append(part);remaining-=len(part)
+            data=b''.join(chunks)
+            after=os.fstat(fd)
+            if len(data)!=info.st_size or (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)!=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns):
+                raise RelayError('RELAY_PRIVATE_INPUT_CHANGED')
             return data
         finally:os.close(fd)
 
@@ -230,6 +238,7 @@ class StarRelay:
         self.last_refresh_request_sequence=None;self.last_refresh_request_generation=None
         self.last_refresh_ack_context=None
         self.refresh_request_error=None
+        self._consumed_refresh_snapshot=None
         self.last_ack_context=None;self.retry_at=0;self.publication_failures=0
         self.last_published_sequence=0
         self.original_enterchat_packet=None
@@ -286,12 +295,30 @@ class StarRelay:
         self.last_client_traffic=self.last_server_traffic=self.authenticated_at=None
         self.chat_events.clear();self.original_commands.clear();self.control_timeline.clear()
         self.retry_at=0;self.publication_failures=0;self.error=None
+        self._consumed_refresh_snapshot=None
         # A file left by the preceding cohort is a baseline, never live progress.
         try:
             obj,_,_=publication_intent(owned_file(self.cfg.intent))
             key=(obj['pid'],obj['generation'])
             self.native_watermarks[key]=max(self.native_watermarks.get(key,0),obj['sequence'])
+            self._prune_watermarks()
         except (OSError,ValueError,KeyError,TypeError,UnicodeError):pass
+
+    def _prune_watermarks(self, limit=1024):
+        if len(self.native_watermarks) > limit:
+            keep = self.generation
+            for key in list(self.native_watermarks)[:len(self.native_watermarks) - limit]:
+                if key != keep:
+                    self.native_watermarks.pop(key, None)
+        if len(self.retired_generations) > limit:
+            excess = len(self.retired_generations) - limit
+            for key in list(self.retired_generations)[:excess]:
+                self.retired_generations.discard(key)
+        if len(self.refresh_watermarks) > limit:
+            active_ctx = None if self.current is None else (self.current[0]['pid'], self.current[0]['generation'], self.current[0]['host_counter'])
+            for key in list(self.refresh_watermarks)[:len(self.refresh_watermarks) - limit]:
+                if key != active_ctx:
+                    self.refresh_watermarks.pop(key, None)
 
     def record(self):
         self.ever_authenticated|=self.authenticated;self.ever_accepted|=self.advertised;self.ever_visible|=self.visible
@@ -370,8 +397,19 @@ class StarRelay:
             if upstream is not self.upstream or session!=self.session_generation or self.closing:raise RelayError('RELAY_NO_SESSION')
 
     async def withdraw(self):
-        if self.cfg.publish and self.authenticated and self.current is not None and self.upstream is not None:
+        was_published = (
+            self.current is not None
+            and self.current[0].get('operation') == 'publish'
+        )
+        if self.cfg.publish and self.authenticated and was_published and self.upstream is not None:
             await self.send(packet(2));self.withdrawals+=1
+            self.chat_return_required=True
+        if self.chat_return_started is not None:
+            # Cancel any in-flight chat return cleanly before advancing epoch so
+            # the next publish replays ENTERCHAT instead of deadlocking until 8s timeout.
+            self.chat_return_started=None
+            self.chat_return_join_pending=False
+            self.chat_return_context=None
             self.chat_return_required=True
         self.cancel_refreshes()
         self.advertised=False;self.visible=False;self.named_visible=False;self.public_match_key=None;self.epoch+=1
@@ -497,10 +535,12 @@ class StarRelay:
         return True
 
     async def client_to_server(self,reader):
-        selector=await reader.readexactly(1)
+        selector=await asyncio.wait_for(reader.readexactly(1),min(self.cfg.realm_idle_timeout,30.0))
         if selector!=b'\x01':raise RelayError('RELAY_SELECTOR_REJECTED')
         self.last_client_traffic=time.monotonic()
-        self.upstream.write(selector);await asyncio.wait_for(self.upstream.drain(),8)
+        async with self.lock:
+            if self.upstream is None or self.closing:raise RelayError('RELAY_NO_SESSION')
+            self.upstream.write(selector);await asyncio.wait_for(self.upstream.drain(),8)
         decoder=FrameDecoder(65535)
         while data:=await reader.read(8192):
             self.last_client_traffic=time.monotonic()
@@ -548,7 +588,11 @@ class StarRelay:
 
     async def session(self,reader,writer):
         if self.used or self.stop.is_set():
-            self.rejected_connections+=1;self.session_event('RELAY_SESSION_REJECTED');await self.close_writer(writer);return
+            self.rejected_connections+=1;self.session_event('RELAY_SESSION_REJECTED')
+            task=asyncio.current_task();self.session_tasks.add(task)
+            try:await self.close_writer(writer)
+            finally:self.session_tasks.discard(task)
+            return
         self.used=True;self.client_sessions+=1;self.session_generation+=1
         if self.cfg.continuous:self.reset_session()
         self.closing=False;self.session_started=time.monotonic();self.session_closed=None
@@ -556,7 +600,8 @@ class StarRelay:
         owner_task=asyncio.current_task();self.session_tasks.add(owner_task);self.active_session=owner_task
         tasks=[]
         try:
-            remote,self.upstream=await asyncio.wait_for(asyncio.open_connection(self.cfg.upstream,self.cfg.upstream_port),8)
+            remote,upstream=await asyncio.wait_for(asyncio.open_connection(self.cfg.upstream,self.cfg.upstream_port),8)
+            self.upstream=upstream
             self.connected=True;self.session_event('RELAY_UPSTREAM_CONNECTED');self.record()
             tasks=[asyncio.create_task(self.client_to_server(reader)),asyncio.create_task(self.server_to_client(remote,writer))]
             done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
@@ -615,40 +660,58 @@ class StarRelay:
             if self.cfg.continuous:
                 previous=self.native_watermarks.get(generation)
                 self.native_watermarks[generation]=max(previous or 0,obj['sequence'])
+                self._prune_watermarks()
                 # New processes and new Star sessions require observed progress,
                 # not an old file whose first read would appear to be fresh.
                 if not self.connected or generation in self.retired_generations or previous is None or obj['sequence']<=previous:item=None
             if item is not None:
                 if generation!=self.generation:
                     if self.generation is not None:self.retired_generations.add(self.generation)
+                    self._prune_watermarks()
                     if self.current is not None:await self.withdraw()
                     self.generation=generation;self.sequence=0;self.last_published_sequence=0;self.current=None
                     if not self.cfg.continuous:self.publication_failed=False
                 if obj['sequence']>self.sequence:
-                    if self.current is not None and self.current[0]['operation']=='publish' and obj['operation']=='publish' and (self.current[0]['host_counter']!=obj['host_counter'] or self.current[1][:8]+self.current[1][12:]!=raw[:8]+raw[12:]):
+                    had_published = self.current is not None and self.current[0]['operation']=='publish'
+                    if had_published and obj['operation']=='publish' and (self.current[0]['host_counter']!=obj['host_counter'] or self.current[1][:8]+self.current[1][12:]!=raw[:8]+raw[12:]):
                         await self.withdraw()
                         if not self.cfg.continuous:self.publication_failed=False
                     self.native_intents_observed+=1
                     if obj['operation']=='publish':self.native_publication_intents_observed+=1
-                    self.sequence=obj['sequence'];self.last_native=now;self.current=item
+                    self.sequence=obj['sequence'];self.last_native=now
                     if obj['operation']=='unpublish':
-                        await self.withdraw();self.current=None
-                    elif self.error=='RELAY_NATIVE_HEARTBEAT_EXPIRED':self.error=None
+                        if had_published:
+                            await self.withdraw()
+                        else:
+                            self.cancel_refreshes()
+                        self.current=None
+                    else:
+                        self.current=item
+                        if self.error=='RELAY_NATIVE_HEARTBEAT_EXPIRED':self.error=None
         if self.current is not None and now-self.last_native>10:
             await self.withdraw();self.current=None;self.error='RELAY_NATIVE_HEARTBEAT_EXPIRED'
         if self.cfg.refresh_request is not None:
             try:
-                request=refresh_request(owned_file(self.cfg.refresh_request),self.current,now)
-                self.refresh_request_error=None
-                key=self.refresh_key(request);context=key[:3]
-                if key[3]>self.refresh_watermarks.get(context,0):
-                    self.refresh_watermarks[context]=key[3];self.refresh_requested+=1
-                    self.last_refresh_requested=now;self.last_refresh_request_sequence=key[3];self.last_refresh_request_generation=key[1]
-                    if self.refresh_pending is not None:self.finish_refresh(self.refresh_key(self.refresh_pending),'superseded')
-                    self.refresh_pending=request
+                raw_refresh=owned_file(self.cfg.refresh_request)
+                lobby_key=self.lobby_key()
+                if (self._consumed_refresh_snapshot is not None
+                        and self._consumed_refresh_snapshot == (lobby_key, raw_refresh)):
+                    pass
+                else:
+                    request=refresh_request(raw_refresh,self.current,now)
+                    self.refresh_request_error=None
+                    key=self.refresh_key(request);context=key[:3]
+                    if key[3]>self.refresh_watermarks.get(context,0):
+                        self.refresh_watermarks[context]=key[3];self._prune_watermarks()
+                        self.refresh_requested+=1
+                        self.last_refresh_requested=now;self.last_refresh_request_sequence=key[3];self.last_refresh_request_generation=key[1]
+                        if self.refresh_pending is not None:self.finish_refresh(self.refresh_key(self.refresh_pending),'superseded')
+                        self.refresh_pending=request
+                    self._consumed_refresh_snapshot=(lobby_key, raw_refresh)
             except FileNotFoundError:pass
             except (OSError,KeyError,ValueError,TypeError,UnicodeError):
                 # Malformed/stale IPC is never transport or authentication input.
+                self._consumed_refresh_snapshot=None
                 self.refresh_request_error='RELAY_REFRESH_REQUEST_REJECTED'
         if self.refresh_pending is not None and now-self.refresh_pending['observed_monotonic_seconds']>10:
             self.finish_refresh(self.refresh_key(self.refresh_pending),'expired');self.refresh_pending=None
@@ -697,41 +760,52 @@ class StarRelay:
                     else:
                         self.connected=self.identity=self.channel=self.advertised=self.visible=self.named_visible=False
                         self.cancel_refreshes();self.current=None
-            self.record()
+            try:
+                self.record()
+            except OSError:
+                if not self.cfg.continuous:
+                    raise
             try:await asyncio.wait_for(self.stop.wait(),0.2)
             except asyncio.TimeoutError:pass
 
     async def run(self):
-        self.record()
-        server=await asyncio.start_server(self.session,'127.0.0.1',self.cfg.listen_port,limit=131072)
-        self.listening=True;self.record()
         loop=asyncio.get_running_loop()
         for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,self.stop.set)
-        worker=asyncio.create_task(self.intents());stopper=asyncio.create_task(self.stop.wait())
-        failed=False
         try:
-            async with server:
-                try:
-                    done,_=await asyncio.wait((worker,stopper),timeout=None if self.cfg.continuous else self.cfg.duration,return_when=asyncio.FIRST_COMPLETED)
-                    if worker in done and (not self.stop.is_set() or worker.cancelled() or worker.exception() is not None):
-                        failed=True;self.error=self.error or 'RELAY_INTENT_WORKER_FAILED';self.publication_failed=True
-                    self.stop.set();worker.cancel();await asyncio.gather(worker,return_exceptions=True)
-                    try:
-                        if self.authenticated:await self.withdraw()
-                    except (RelayError,OSError,asyncio.TimeoutError):self.error=self.error or 'RELAY_SESSION_CLOSED'
-                    finally:self.current=None
-                finally:
-                    # Python's Server.wait_closed also waits for its active
-                    # transports. Close cohorts before leaving the server context.
-                    self.stop.set();self.listening=False
-                    worker.cancel();stopper.cancel();await asyncio.gather(worker,stopper,return_exceptions=True)
-                    sessions=list(self.session_tasks)
-                    for session in sessions:session.cancel()
-                    await asyncio.gather(*sessions,return_exceptions=True)
-        finally:
             self.record()
-        if failed:raise RelayError('RELAY_INTENT_WORKER_FAILED')
-        return self.record()
+            server=await asyncio.start_server(self.session,'127.0.0.1',self.cfg.listen_port,limit=131072)
+            self.listening=True;self.record()
+            worker=asyncio.create_task(self.intents());stopper=asyncio.create_task(self.stop.wait())
+            failed=False
+            try:
+                async with server:
+                    try:
+                        done,_=await asyncio.wait((worker,stopper),timeout=None if self.cfg.continuous else self.cfg.duration,return_when=asyncio.FIRST_COMPLETED)
+                        if worker in done and (not self.stop.is_set() or worker.cancelled() or worker.exception() is not None):
+                            failed=True;self.error=self.error or 'RELAY_INTENT_WORKER_FAILED';self.publication_failed=True
+                        self.stop.set();worker.cancel();await asyncio.gather(worker,return_exceptions=True)
+                        try:
+                            if self.authenticated:await self.withdraw()
+                        except (RelayError,OSError,asyncio.TimeoutError):self.error=self.error or 'RELAY_SESSION_CLOSED'
+                        finally:self.current=None
+                    finally:
+                        # Python's Server.wait_closed also waits for its active
+                        # transports. Close cohorts before leaving the server context.
+                        self.stop.set();self.listening=False
+                        worker.cancel();stopper.cancel();await asyncio.gather(worker,stopper,return_exceptions=True)
+                        sessions=list(self.session_tasks)
+                        for session in sessions:session.cancel()
+                        await asyncio.gather(*sessions,return_exceptions=True)
+            finally:
+                try:
+                    self.record()
+                except OSError:
+                    pass
+            if failed:raise RelayError('RELAY_INTENT_WORKER_FAILED')
+            return self.record()
+        finally:
+            for sig in (signal.SIGTERM,signal.SIGINT):
+                loop.remove_signal_handler(sig)
 
 
 def main():
@@ -748,7 +822,11 @@ def main():
     a=p.parse_args()
     try:
         ip=ipaddress.ip_address(a.upstream)
-        routed=any(line.split()[1]=='00000000' for line in Path('/proc/net/route').read_text().splitlines()[1:])
+        routed=any(
+            len(parts)>=4 and parts[1]=='00000000' and (int(parts[3],16)&1)!=0
+            for line in Path('/proc/net/route').read_text().splitlines()[1:]
+            for parts in (line.split(),)
+        )
         if ip.version!=4 or (not ip.is_global and not (a.offline_test and ip.is_loopback and not routed)):
             raise RelayError('RELAY_UPSTREAM_REJECTED')
         if (not a.continuous and not 30<=a.duration<=180) or not all(1024<=port<=65535 for port in (a.upstream_port,a.listen_port,a.game_port)):

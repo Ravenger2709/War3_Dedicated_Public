@@ -4,22 +4,30 @@ These primitives do not prove which GHost generation wrote which journal, do
 not provide a cursor/marker/scan lease, and MUST NOT authorize reconciliation.
 The existing fail-closed reconciliation entry point remains unchanged.
 """
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import errno
 import fcntl
 import json
 import os
 import re
 import secrets
 import select
+import signal
 import subprocess
 import threading
+import time
 
+from .fs_primitives import read_proc_stat, rename_noreplace
 from .lifecycle import _check_directory, _open_directory
-from .reservation_marker import _rename_noreplace
 
 
 class ProcessOwnershipError(RuntimeError):
     """The exact owned-child or observation proof could not be established."""
+
+
+class ChildWaitAuthorityError(ProcessOwnershipError):
+    """The legacy child can no longer be waited on or signalled safely."""
 
 
 @dataclass(frozen=True)
@@ -55,53 +63,99 @@ def _namespace():
     return info.st_dev, info.st_ino
 
 
-def _process(pid):
+def _process(pid, *, proc_fd=None):
     # The kernel stat format encloses comm in parentheses; it may contain ')'.
     # This is metadata only, not cmdline, environment, process memory or logs.
-    with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as source:
-        text = source.read(65537)
-    if len(text) > 65536:
-        raise ProcessOwnershipError('PROCESS_STAT_INVALID')
+    path = f'/proc/{pid}' if proc_fd is None else proc_fd
     try:
-        end = text.rindex(')')
-        fields = text[end + 2:].split()
-        if int(text[:text.index(' ')]) != pid or len(fields) <= 19:
-            raise ValueError('invalid stat')
-        ppid, start = int(fields[1]), int(fields[19])
+        if proc_fd is None:
+            row = read_proc_stat(pid)
+            ppid, start = row['ppid'], row['start_ticks']
+        else:
+            fd = os.open('stat', os.O_RDONLY | os.O_CLOEXEC, dir_fd=proc_fd)
+            with os.fdopen(fd, encoding='utf-8', errors='replace') as source:
+                text = source.read(65537)
+            if len(text) > 65536:
+                raise ProcessOwnershipError('PROCESS_STAT_INVALID')
+            end = text.rfind(')')
+            if end < 2:
+                raise ValueError('missing comm')
+            fields = text[end + 2:].split()
+            ppid, start = int(fields[1]), int(fields[19])
         if start <= 0:
             raise ValueError('invalid starttime')
     except (ValueError, IndexError) as exc:
         raise ProcessOwnershipError('PROCESS_STAT_INVALID') from exc
-    return ppid, start, os.stat(f'/proc/{pid}').st_uid
+    return ppid, start, os.stat(path).st_uid
 
 
-def _identity(pid):
+def check_cycle_kernel_support():
+    """Preflight Linux kernel capabilities needed for cycle child ownership & sealing."""
+    if not hasattr(os, 'pidfd_open') or not hasattr(os, 'P_PIDFD'):
+        raise ProcessOwnershipError('OWNED_CHILD_UNAVAILABLE')
+    if not hasattr(os, 'memfd_create') or not hasattr(os, 'MFD_ALLOW_SEALING'):
+        raise ProcessOwnershipError('PRELOAD_MEMFD_UNAVAILABLE')
+    fd = None
+    try:
+        fd = os.pidfd_open(os.getpid(), 0)
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS or not hasattr(os, 'waitid') or not hasattr(os, 'P_PID'):
+            raise ProcessOwnershipError('OWNED_CHILD_UNAVAILABLE') from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+    mfd = None
+    try:
+        mfd = os.memfd_create('war3-preflight', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    except OSError as exc:
+        raise ProcessOwnershipError('PRELOAD_MEMFD_UNAVAILABLE') from exc
+    finally:
+        if mfd is not None:
+            os.close(mfd)
+
+
+def _identity(pid, *, proc_fd=None):
     boot = _boot_id()
     ns_dev, ns_ino = _namespace()
-    ppid, start, uid = _process(pid)
+    ppid, start, uid = _process(pid, proc_fd=proc_fd)
     return ProcessIdentity(boot, ns_dev, ns_ino, pid, start, uid), ppid
 
 
 class OwnedChild:
-    """A retained pidfd for a still-running child of this Python process.
+    """Ownership of a still-running direct child of this Python process.
 
-    Capture and wait rely on kernel parent/child checks through waitid(P_PIDFD),
-    never a PID alone. Internal observations and verified waits are serialized;
-    callers must not independently poll/wait on Popen because a competing
-    reaper makes proof unavailable. This object proves only the child lifetime;
-    it does not authenticate native stdout or a journal.
+    The default is a retained pidfd. On ENOSYS, exclusive_wait may be asserted
+    only by the trusted creator of a private Popen with sole wait authority.
+    That caller must exclude raw waiters and SIGCHLD auto-reaping in the parent.
+    Popen's wait lock fences its own reapers during each fallback operation.
+    A direct child retains its PID until reaped. This proves the child lifetime
+    only. Native stdout and journal binding require separate checks.
     """
-    def __init__(self, child):
+    def __init__(self, child, *, exclusive_wait=False):
         if type(child) is not subprocess.Popen or not hasattr(os, 'pidfd_open') or not hasattr(os, 'P_PIDFD'):
             raise ProcessOwnershipError('OWNED_CHILD_UNAVAILABLE')
         if type(child.pid) is not int or child.pid <= 0 or child.returncode is not None:
             raise ProcessOwnershipError('OWNED_CHILD_UNAVAILABLE')
         self.child = child
         self.fd = None
+        self.uses_waitid = False
+        self._proc_fd = None
         self._verified_exit = None
         self._wait_lock = threading.RLock()
         try:
-            self.fd = os.pidfd_open(child.pid, 0)
+            try:
+                self.fd = os.pidfd_open(child.pid, 0)
+            except OSError as exc:
+                if exc.errno != errno.ENOSYS or exclusive_wait is not True:
+                    raise
+                self.uses_waitid = True
+                try:
+                    self._capture_waitid_child()
+                except ChildWaitAuthorityError:
+                    raise
+                except Exception as error:
+                    raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE') from error
+                return
             first, parent = _identity(child.pid)
             if parent != os.getpid() or first.uid != os.geteuid():
                 raise ProcessOwnershipError('NOT_OWNED_CHILD')
@@ -116,6 +170,71 @@ class OwnedChild:
                 raise
             raise ProcessOwnershipError('OWNED_CHILD_UNAVAILABLE') from exc
 
+    def _capture_waitid_child(self):
+        self._pid = self.child.pid
+        self._popen_wait_lock = getattr(self.child, '_waitpid_lock', None)
+        if (type(self._popen_wait_lock) is not type(threading.Lock())
+                or not hasattr(os, 'waitid') or not hasattr(os, 'P_PID')
+                or os.readlink('/proc/self') != str(os.getpid())):
+            raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE')
+        self._proc_fd = os.open(f'/proc/{self._pid}', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with self._waitid_authority():
+            self.identity, parent = _identity(self._pid, proc_fd=self._proc_fd)
+            ns = os.stat('ns/pid', dir_fd=self._proc_fd)
+            if (parent != os.getpid() or self.identity.uid != os.geteuid()
+                    or (ns.st_dev, ns.st_ino) != (self.identity.observer_pid_namespace_device,
+                                                  self.identity.observer_pid_namespace_inode)):
+                raise ChildWaitAuthorityError('NOT_OWNED_CHILD')
+            if self._observe_waitid() is not None:
+                raise ChildWaitAuthorityError('CHILD_ALREADY_EXITED')
+
+    @contextmanager
+    def _waitid_authority(self):
+        with self._wait_lock:
+            try:
+                lock = self._popen_wait_lock
+                if (self._proc_fd is None or self.child._waitpid_lock is not lock
+                        or not lock.acquire(blocking=False)):
+                    raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE')
+                try:
+                    if (self.child.pid != self._pid or self.child.returncode is not None
+                            or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL):
+                        raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE')
+                    yield
+                finally:
+                    lock.release()
+            except Exception as exc:
+                # Never resume using a numeric PID after an ambiguous observation.
+                self.close()
+                if isinstance(exc, ChildWaitAuthorityError):
+                    raise
+                raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE') from exc
+
+    def _observe_waitid(self):
+        # The retained proc directory refers to the original task even if its
+        # numeric PID has since been reused. Bracket the kernel's wait check.
+        current, parent = _identity(self._pid, proc_fd=self._proc_fd)
+        result = os.waitid(os.P_PID, self._pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        after, parent_after = _identity(self._pid, proc_fd=self._proc_fd)
+        if (current != self.identity or after != current or parent != os.getpid() or parent_after != parent
+                or (result is not None and result.si_pid != self._pid)):
+            raise ChildWaitAuthorityError('CHILD_IDENTITY_CHANGED')
+        return result
+
+    def signal_owned_group(self, sig):
+        """Signal the legacy child's group while its direct child pins the PID."""
+        if not self.uses_waitid:
+            raise ProcessOwnershipError('CHILD_WAIT_UNAVAILABLE')
+        with self._waitid_authority():
+            self._observe_waitid()
+            if os.getpgid(self._pid) != self._pid or os.getsid(self._pid) != self._pid:
+                raise ChildWaitAuthorityError('CYCLE_PROCESS_GROUP_UNVERIFIED')
+            self._observe_waitid()
+            try:
+                os.killpg(self._pid, sig)
+            except ProcessLookupError:
+                pass
+
     def _assert_unreaped_running(self):
         try:
             info = os.waitid(os.P_PIDFD, self.fd, os.WEXITED | os.WNOWAIT | os.WNOHANG)
@@ -127,10 +246,15 @@ class OwnedChild:
     def is_running(self):
         """Observe this child without reaping or asserting a verified exit.
 
-        Popen.returncode may have been set by another reaper. It is useful to
-        report liveness, but only wait() can establish the handoff capability.
+        A return code alone cannot establish the handoff capability. On the
+        legacy path another Popen reaper also invalidates liveness evidence.
         """
         with self._wait_lock:
+            if self.uses_waitid:
+                if self._verified_exit is not None:
+                    return False
+                with self._waitid_authority():
+                    return self._observe_waitid() is None
             if self._verified_exit is not None or self.child.returncode is not None:
                 return False
             if self.fd is None or self.child.pid != self.identity.pid:
@@ -144,6 +268,11 @@ class OwnedChild:
             return result is None
 
     def verify_running(self):
+        if self.uses_waitid:
+            with self._waitid_authority():
+                if self._observe_waitid() is not None:
+                    raise ProcessOwnershipError('CHILD_ALREADY_EXITED')
+            return
         with self._wait_lock:
             if self.fd is None or self.child.pid != self.identity.pid:
                 raise ProcessOwnershipError('CHILD_IDENTITY_CHANGED')
@@ -156,14 +285,33 @@ class OwnedChild:
                 raise ProcessOwnershipError('CHILD_IDENTITY_CHANGED')
             self._assert_unreaped_running()
 
+    @property
+    def verified_exit(self):
+        """Return (ProcessIdentity, returncode) once wait() has verified exit, else None."""
+        with self._wait_lock:
+            return self._verified_exit
+
     def wait(self, timeout=None):
-        """Wait and verify this unreaped pidfd child; no process is signalled."""
-        if self.fd is None or self.child.pid != self.identity.pid:
-            raise ProcessOwnershipError('CHILD_IDENTITY_CHANGED')
+        """Reap and verify this unreaped child."""
+        if self.uses_waitid:
+            return self._wait_legacy(timeout)
+        with self._wait_lock:
+            if self.fd is None or self.child.pid != self.identity.pid:
+                raise ProcessOwnershipError('CHILD_IDENTITY_CHANGED')
+            fd = self.fd
         poller = select.poll()
-        poller.register(self.fd, select.POLLIN | select.POLLHUP | select.POLLERR)
-        if not poller.poll(None if timeout is None else max(0, int(timeout * 1000))):
+        poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        if timeout is None:
+            poll_ms = None
+        elif timeout <= 0:
+            poll_ms = 0
+        else:
+            poll_ms = max(1, int(timeout * 1000))
+        events = poller.poll(poll_ms)
+        if not events:
             raise TimeoutError('CHILD_STILL_RUNNING')
+        if any(mask & select.POLLNVAL for _, mask in events):
+            raise ProcessOwnershipError('CHILD_WAIT_UNAVAILABLE')
         try:
             with self._wait_lock:
                 if self.fd is None or self.child.pid != self.identity.pid:
@@ -185,11 +333,38 @@ class OwnedChild:
         except (OSError, ChildProcessError, subprocess.TimeoutExpired) as exc:
             raise ProcessOwnershipError('CHILD_WAIT_UNAVAILABLE') from exc
 
+    def _wait_legacy(self, timeout):
+        deadline = None if timeout is None else time.monotonic() + max(0, int(timeout * 1000)) / 1000
+        while True:
+            with self._waitid_authority():
+                info = self._observe_waitid()
+                if info is not None:
+                    if info.si_code == os.CLD_EXITED:
+                        actual = info.si_status
+                    elif info.si_code in (os.CLD_KILLED, os.CLD_DUMPED):
+                        actual = -info.si_status
+                    else:
+                        raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE')
+                    # Popen.wait can synthesize a zero status on ECHILD. Require
+                    # the kernel to return the same child and status on reap.
+                    if os.waitid(os.P_PID, self._pid, os.WEXITED | os.WNOHANG) != info:
+                        raise ChildWaitAuthorityError('CHILD_WAIT_UNAVAILABLE')
+                    self.child.returncode = actual
+                    self._verified_exit = (self.identity, actual)
+                    return actual
+            remaining = .02 if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('CHILD_STILL_RUNNING')
+            time.sleep(min(.02, remaining))
+
     def close(self):
         with self._wait_lock:
             if self.fd is not None:
                 os.close(self.fd)
                 self.fd = None
+            if self._proc_fd is not None:
+                os.close(self._proc_fd)
+                self._proc_fd = None
 
     def __enter__(self):
         return self
@@ -232,6 +407,8 @@ def write_unverified_observation(child, journal, reported_generation):
     """
     if not isinstance(child, OwnedChild) or not isinstance(reported_generation, str) or re.fullmatch(r'[0-9a-f]{32}', reported_generation) is None:
         raise ProcessOwnershipError('OBSERVATION_INVALID')
+    if child.uses_waitid:
+        raise ProcessOwnershipError('OBSERVATION_INVALID')
     child.verify_running()
     directory = os.fspath(journal)
     fd = _open_directory(directory)
@@ -265,7 +442,7 @@ def write_unverified_observation(child, journal, reported_generation):
             os.close(out)
         child.verify_running()
         _check_directory(directory, fd)
-        _rename_noreplace(fd, temporary, name)
+        rename_noreplace(fd, temporary, name)
         temporary = None
         os.fsync(fd)
         _check_directory(directory, fd)

@@ -3,8 +3,6 @@
 This module deliberately does not start games. Its caller must be the single
 owner of the file and supply confirmed native lifecycle events.
 """
-import ctypes
-import errno
 import json
 from contextlib import closing
 import math
@@ -18,6 +16,7 @@ import uuid
 from pathlib import Path
 
 from .files import atomic_json, private_json, no_symlinks, private_directory
+from .fs_primitives import rename_noreplace, sync_dir
 
 
 _HISTORY_LIMIT = 128
@@ -55,26 +54,86 @@ class CycleState:
         self._insert_close = None
         self._insert_catalog_close = None
         self._insert_idle = None
-        if self.db_path.exists() or self.db_path.is_symlink():
-            state = self._load_db()
-            self._validate(state)
-            if state['version'] != 3 or state['cycle'] != self.cycle:
-                raise ValueError('MAP_CYCLE_CHANGED_REQUIRES_RECONCILIATION')
-            self._finish_migration(state)
-            self.state = state
-            return
         try:
-            state = private_json(self.path)
-        except ValueError:
-            # Invalid existing state must never be replaced with a fresh cursor.
-            if self.path.exists() or self.path.is_symlink():
-                raise
-            state = self._initial()
-            self._write(state)
-        self._validate(state)
-        if state['cycle'] != self.cycle:
-            raise ValueError('MAP_CYCLE_CHANGED_REQUIRES_RECONCILIATION')
-        self.state = state
+            if self.db_path.exists() or self.db_path.is_symlink():
+                state = self._load_db()
+                self._validate(state)
+                if state['version'] != 3 or state['cycle'] != self.cycle:
+                    raise ValueError('MAP_CYCLE_CHANGED_REQUIRES_RECONCILIATION')
+                self._finish_migration(state)
+                self.state = state
+                return
+            try:
+                state = private_json(self.path)
+            except ValueError:
+                # Invalid existing state must never be replaced with a fresh cursor.
+                if self.path.exists() or self.path.is_symlink():
+                    raise
+                state = self._initial()
+                self._write(state)
+            self._validate(state)
+            if state['cycle'] != self.cycle:
+                raise ValueError('MAP_CYCLE_CHANGED_REQUIRES_RECONCILIATION')
+            self.state = state
+        except BaseException:
+            if lease is not None:
+                lease.cursor_claimed = False
+            raise
+
+    @classmethod
+    def open_for_amendment(cls, path, lease, *, clock=time.time):
+        """Open an existing cursor under ``lease`` without knowing its current cycle.
+
+        Always finishes any interrupted JSON->SQLite migration before returning
+        so subsequent ``change_cycle`` or ``set_index`` calls never brick migration.
+        """
+        obj = cls.__new__(cls)
+        obj.path = Path(path)
+        obj.clock = clock
+        obj.lease = lease
+        obj._require_lease()
+        if lease is not None:
+            if lease.cursor_claimed:
+                raise ValueError('MAP_CYCLE_CURSOR_ALREADY_OPEN')
+            lease.cursor_claimed = True
+        obj._write_failed = False
+        obj.db_path = obj.path.with_name(obj.path.name + '.sqlite3')
+        obj._insert_event = None
+        obj._insert_close = None
+        obj._insert_catalog_close = None
+        obj._insert_idle = None
+        try:
+            if obj.db_path.exists() or obj.db_path.is_symlink():
+                state = obj._load_db()
+                obj._validate(state)
+                if state['version'] != 3:
+                    raise ValueError('MAP_CYCLE_STATE_REJECTED')
+                obj._finish_migration(state)
+            else:
+                state = private_json(obj.path)
+                obj._validate(state)
+            obj.cycle = list(state['cycle'])
+            obj.state = state
+            return obj
+        except BaseException:
+            if lease is not None:
+                lease.cursor_claimed = False
+            raise
+
+    @property
+    def write_failed(self):
+        return self._write_failed
+
+    def set_index(self, index):
+        """Move the stopped cursor index explicitly when no reservation is pending."""
+        if self.state['pending'] is not None:
+            raise ValueError('MAP_CYCLE_LOBBY_ALREADY_RESERVED')
+        if type(index) is not int or not 0 <= index < len(self.cycle):
+            raise ValueError('MAP_CYCLE_STATE_REJECTED')
+        if self.state['index'] == index:
+            return False
+        self._save({**self.state, 'index': index, 'changed_at': self.clock()})
+        return True
 
     def _require_lease(self):
         from .session_lease import require_cursor
@@ -221,7 +280,14 @@ class CycleState:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
             raise ValueError('MAP_CYCLE_DATABASE_REJECTED')
         db = sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=5)
-        db.execute('PRAGMA synchronous=EXTRA')
+        try:
+            mode = db.execute('PRAGMA journal_mode').fetchone()
+            if not mode or str(mode[0]).lower() != 'delete':
+                raise ValueError('MAP_CYCLE_DATABASE_REJECTED')
+            db.execute('PRAGMA synchronous=EXTRA')
+        except BaseException:
+            db.close()
+            raise
         return db
 
     @staticmethod
@@ -247,9 +313,9 @@ class CycleState:
                 raise ValueError('MAP_CYCLE_DATABASE_REJECTED')
         return present
 
-    def _load_db(self):
+    def _load_db(self, *, integrity_check=True):
         with closing(self._connect()) as db, db:
-            if db.execute('PRAGMA integrity_check').fetchone() != ('ok',):
+            if integrity_check and db.execute('PRAGMA integrity_check').fetchone() != ('ok',):
                 raise ValueError('MAP_CYCLE_DATABASE_REJECTED')
             has_closes = self._has_close_schema(db)
             if has_closes:
@@ -277,11 +343,7 @@ class CycleState:
         """Test seam for crash points; production execution does nothing."""
 
     def _sync_directory(self):
-        fd = os.open(self.db_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        sync_dir(self.db_path.parent)
 
     def _finish_migration(self, state):
         """Make a published migration authoritative before allowing new writes."""
@@ -354,15 +416,7 @@ class CycleState:
                 os.close(fd)
             self._migration_stage('validated')
             # Linux renameat2 is atomic and must not replace any existing file.
-            libc = ctypes.CDLL(None, use_errno=True)
-            rename = getattr(libc, 'renameat2', None)
-            if rename is None:
-                raise OSError(errno.ENOSYS, 'renameat2 unavailable')
-            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-            rename.restype = ctypes.c_int
-            if rename(-100, os.fsencode(temp), -100, os.fsencode(self.db_path), 1) != 0:
-                error = ctypes.get_errno()
-                raise OSError(error, os.strerror(error))
+            rename_noreplace(-100, temp, self.db_path)
             self._migration_stage('published')
             self._finish_migration(state)
             self.state = state
@@ -454,7 +508,7 @@ class CycleState:
             self._write_failed = True
             raise
 
-    def consume_close(self, event):
+    def consume_close(self, event, *, allow_unbound_idle=False):
         """Fence a close; only a native empty-timeout close advances the cursor."""
         if self._write_failed:
             raise ValueError('MAP_CYCLE_STORAGE_UNCERTAIN')
@@ -466,7 +520,7 @@ class CycleState:
                 or event['event'] != 'lobby_closed' or not _hex_id(event['session_generation'])
                 or not _counter(event['host_counter'])):
             raise ValueError('MAP_CYCLE_EXTERNAL_EVENT_REJECTED')
-        catalog = event['version'] in (2,3)
+        catalog = event['version'] in (2, 3)
         if idle and event['reason'] != 'empty_timeout':
             raise ValueError('MAP_CYCLE_EXTERNAL_EVENT_REJECTED')
         if catalog and (not _hex_id(event['request_id']) or
@@ -476,9 +530,13 @@ class CycleState:
             raise ValueError('MAP_CYCLE_EXTERNAL_EVENT_REJECTED')
         generation, counter = event['session_generation'], event['host_counter']
         identity = (event['request_id'], event['manifest_sha256'], event['catalog_index']) if catalog else None
+        pending = self.state['pending']
+        matches = bool(pending and pending.get('session_generation') == generation and pending['host_counter'] == counter)
+        if self.state['version'] != 3 and idle and not matches and not (allow_unbound_idle and pending is None):
+            raise ValueError('MAP_CYCLE_IDLE_RESERVATION_MISMATCH')
         self._enable_sqlite()
         if self._find_closed(generation, counter):
-            if self._find_catalog_close(generation, counter) != identity or self._find_idle(generation,counter) != idle:
+            if self._find_catalog_close(generation, counter) != identity or self._find_idle(generation, counter) != idle:
                 raise ValueError('MAP_CYCLE_CLOSE_IDENTITY_CONFLICT')
             return False
         if self._find_external('counter', generation, counter):
@@ -486,16 +544,16 @@ class CycleState:
         if catalog and self._find_catalog_close_request(event['request_id']) is not None:
             raise ValueError('MAP_CYCLE_CLOSE_IDENTITY_CONFLICT')
         pending = self.state['pending']
-        matches = pending and pending.get('session_generation') == generation and pending['host_counter'] == counter
-        if idle and not matches:
+        matches = bool(pending and pending.get('session_generation') == generation and pending['host_counter'] == counter)
+        if idle and not matches and not (allow_unbound_idle and pending is None):
             raise ValueError('MAP_CYCLE_IDLE_RESERVATION_MISMATCH')
-        self._insert_idle = (generation,counter) if idle else None
+        self._insert_idle = (generation, counter) if idle else None
         self._insert_close = (generation, counter)
         if catalog:
             self._insert_catalog_close = (generation, counter, *identity)
         try:
             self._save({**self.state, 'pending': None if matches else pending,
-                        'index':(self.state['index']+1)%len(self.cycle) if idle else self.state['index'],
+                        'index': (self.state['index'] + 1) % len(self.cycle) if idle else self.state['index'],
                         'changed_at': self.clock()})
         finally:
             self._insert_close = self._insert_catalog_close = self._insert_idle = None

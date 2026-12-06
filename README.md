@@ -20,7 +20,7 @@ The project provides the hostbot and container tooling. Bring your own Star inst
 
 | Setup option | Required files |
 | --- | --- |
-| `--star-dir` | An extracted **Star 4.3.75.75** installation containing `Launcher.exe`. Use the [official iCCup BETA Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html). |
+| `--star-dir` | An extracted **Star 4.3.77.77** installation containing `Launcher.exe`. Use the [official iCCup BETA Star Launcher](https://iccup.com/files/view/iCCup_BETA_Star_Launcher.html). |
 | `--game-dir` | `war3.exe`, `game.dll` and `War3Patch.mpq` from Warcraft III 1.26a. |
 | `--map` | A `.w3x` or `.w3m` map you can host. |
 | `--redist` | The pinned VC2015 x86 installer. Setup can find it in [supported Star directories](docs/operator-quickstart.md#3-prepare-the-instance-data). |
@@ -43,6 +43,6 @@ The integration code uses the [Apache License 2.0](LICENSE). Upstream dependenci
 
 ## По-русски
 
-Для запуска на Linux amd64 нужен Docker. AMP можно подключить для управления. Возьмите образ, исходники и `release-identity.json` из одного стабильного выпуска. Подготовьте свои файлы Star 4.3.75.75 и Warcraft III 1.26a, карту и отдельный аккаунт iCCup. [Стабильный выпуск](https://github.com/Ravenger2709/War3_Dedicated_Public/releases/tag/v0.4.1) · [Установка без AMP](docs/standalone.md) · [Установка в AMP](docs/operator-quickstart.md).
+Для запуска на Linux amd64 нужен Docker. AMP можно подключить для управления. Возьмите образ, исходники и `release-identity.json` из одного стабильного выпуска. Подготовьте свои файлы Star 4.3.77.77 и Warcraft III 1.26a, карту и отдельный аккаунт iCCup. [Стабильный выпуск](https://github.com/Ravenger2709/War3_Dedicated_Public/releases/tag/v0.4.1) · [Установка без AMP](docs/standalone.md) · [Установка в AMP](docs/operator-quickstart.md).
 
 Порядок карт, автостарт, голосование и компьютеры задаются в пресетах. [Настройка карт](docs/map-presets.md).

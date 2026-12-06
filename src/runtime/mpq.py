@@ -4,6 +4,7 @@ import ctypes as C
 import fcntl
 import json
 import os
+from pathlib import Path
 import resource
 import stat
 import subprocess
@@ -11,6 +12,7 @@ import sys
 
 from .files import no_symlinks
 
+_PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])
 LIBRARY = '/opt/war3/lib/libStorm.so'
 MAX_MAP_BYTES = 128 * 1024 * 1024
 MEMBERS = {'war3map.w3i': 4 * 1024 * 1024,
@@ -100,12 +102,19 @@ def _decode_result(result):
     return out
 
 
+def _subprocess_env():
+    env = dict(os.environ)
+    existing = env.get('PYTHONPATH', '')
+    env['PYTHONPATH'] = _PACKAGE_ROOT if not existing else _PACKAGE_ROOT + os.pathsep + existing
+    return env
+
+
 def extract_map(path, library=LIBRARY):
     """Isolate native parser crashes/allocations; only fixed members leave child."""
     path = checked_map(path)
     try:
         result = subprocess.run([sys.executable, '-m', 'src.runtime.mpq', str(path), str(library)],
-                                capture_output=True, timeout=10, check=False)
+                                capture_output=True, timeout=10, check=False, env=_subprocess_env())
         return _decode_result(result)
     except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
         raise ValueError('MAP_EXTRACTION_REJECTED') from None
@@ -116,7 +125,8 @@ def extract_map_info(path, library=LIBRARY):
     path = checked_map(path)
     try:
         result = subprocess.run([sys.executable, '-m', 'src.runtime.mpq', '--info-only',
-                                 str(path), str(library)], capture_output=True, timeout=10, check=False)
+                                 str(path), str(library)], capture_output=True, timeout=10, check=False,
+                                env=_subprocess_env())
         value = _decode_result(result)
         if set(value) != {'war3map.w3i'}:
             raise ValueError('MAP_INFO_EXTRACTION_REJECTED')
@@ -143,7 +153,7 @@ def extract_sealed_map(fd, library=LIBRARY):
         before = _check_sealed_fd(fd)
         result = subprocess.run([sys.executable, '-m', 'src.runtime.mpq', '--sealed-fd',
                                  str(fd), str(library)], pass_fds=(fd,),
-                                capture_output=True, timeout=10, check=False)
+                                capture_output=True, timeout=10, check=False, env=_subprocess_env())
         after = _check_sealed_fd(fd)
         if (before.st_dev, before.st_ino, before.st_size) != (after.st_dev, after.st_ino, after.st_size):
             raise ValueError('MAP_SEALED_FD_REJECTED')
@@ -156,7 +166,7 @@ if __name__ == '__main__':
     try:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
-        resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)
+        resource.setrlimit(resource.RLIMIT_AS, (384 * 1024 * 1024,) * 2)
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
         resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
         if len(sys.argv) == 4 and sys.argv[1] == '--sealed-fd':

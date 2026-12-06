@@ -36,6 +36,7 @@ class MetadataReadClockTests(unittest.TestCase):
    def read_after_concurrent_write(path):
     # The worker atomically replaces its file AFTER the controller starts this
     # iteration, but BEFORE the actual read. Timestamp it on that same clock.
+    self.assertEqual(path.parent,bridge)
     clock[0]+=.05
     if path.name=='relay-status.json':
      value={'relay_pid':124,'relay_started_monotonic_seconds':99.5,'observed_monotonic_seconds':clock[0]+stamp_offset}
@@ -240,6 +241,29 @@ class RuntimeTests(unittest.TestCase):
   s=self.start();old=s.children['native'].process.pid;self.control(native_stale=True)
   self.wait(lambda:s.component_attempts['native']>=1)
   self.control();self.wait(lambda:s.alive('native') and s.children['native'].process.pid!=old and s.snapshot()['ready'])
+ def test_native_pipe_heartbeat_survives_slow_controller_io(self):
+  s=self.start()
+  native=s.children['native']
+  arrived=threading.Event();resume=threading.Event();after=threading.Event()
+  metadata=s._metadata
+  def delayed():
+   if not arrived.is_set():
+    arrived.set()
+    if not resume.wait(3):raise RuntimeError('test did not release controller')
+   else:
+    after.set()
+   metadata()
+  with patch.object(s,'_metadata',side_effect=delayed):
+   try:
+    self.assertTrue(arrived.wait(2))
+    observed=s.native_observed_at
+    self.wait(lambda:time.monotonic()-observed>.65 and native.last_native_heartbeat>observed)
+   finally:
+    resume.set()
+   self.assertTrue(after.wait(4))
+  self.wait(lambda:s.snapshot()['ready'])
+  self.assertIs(s.children['native'],native)
+  self.assertEqual(s.snapshot()['component_restarts']['native'],0)
  def test_engine_observation_stops_the_runtime(self):
   s=self.start();self.control(engine=True)
   self.wait(lambda:not s.running)
@@ -267,10 +291,15 @@ class RuntimeTests(unittest.TestCase):
  def test_config_limits_and_private_metadata(self):
   self.assertEqual(gameplay_config({})['lobby_refresh_interval'],10)
   self.assertEqual(gameplay_config({})['lobby_message_interval'],20)
+  self.assertEqual(gameplay_config({})['help_message_interval'],1200)
   for interval in (10,13,20,3600):
    self.assertEqual(gameplay_config({'lobby_message_interval':interval})['lobby_message_interval'],interval)
   for interval in (0,9,3601,True,20.0,'20'):
    with self.assertRaises(ValueError):gameplay_config({'lobby_message_interval':interval})
+  for interval in (10,1200,7200):
+   self.assertEqual(gameplay_config({'help_message_interval':interval})['help_message_interval'],interval)
+  for interval in (0,9,7201,True,1200.0,'1200'):
+   with self.assertRaises(ValueError):gameplay_config({'help_message_interval':interval})
   for interval in (10,11,120,3600):
    self.assertEqual(gameplay_config({'lobby_refresh_interval':interval})['lobby_refresh_interval'],interval)
   for interval in (0,5,9,3601,True,10.0,'10'):
@@ -286,9 +315,9 @@ class RuntimeTests(unittest.TestCase):
   config=self.root/'config';config.mkdir(mode=0o700);(config/'maps').mkdir(mode=0o700)
   (config/'ghost.cfg').write_text('bnet_server =\nbot_defaultmap = selected.cfg\n')
   self.cfg['iccup']['native_config']=str(config/'ghost.cfg')
-  self.cfg['gameplay']=gameplay_config({'max_players':8,'autostart_players':6,'vote_min_players':3,'vote_required_percent':70,'countdown_seconds':0,'lobby_refresh_interval':180,'lobby_message_interval':45})
+  self.cfg['gameplay']=gameplay_config({'max_players':8,'autostart_players':6,'vote_min_players':3,'vote_required_percent':70,'countdown_seconds':0,'lobby_refresh_interval':180,'lobby_message_interval':45,'help_message_interval':1200})
   result=prepare_native(self.cfg,'SyntheticUser').read_text()
-  for line in ('bot_vote_min_players = 3','bot_vote_required_percent = 70','bot_countdownseconds = 0','bot_lobby_refresh_interval = 180','bot_lobby_message_interval = 45','bot_maxplayers = 8','autohost_startplayers = 6'):
+  for line in ('bot_vote_min_players = 3','bot_vote_required_percent = 70','bot_countdownseconds = 0','bot_lobby_refresh_interval = 180','bot_lobby_message_interval = 45','bot_help_message_interval = 1200','bot_maxplayers = 8','autohost_startplayers = 6'):
    self.assertIn(line+'\n',result)
   self.assertIn('bnet_server = \n',result)
  def test_real_backend_owns_profile_and_emits_integer_worker_timeout(self):

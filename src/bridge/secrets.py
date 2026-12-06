@@ -142,8 +142,18 @@ def provision_credentials(path: str | Path, username: str, password: str) -> Non
             _check_file(os.fstat(fd))
         except OSError:
             if fd is not None:
-                os.unlink(name, dir_fd=directory)
+                try:
+                    os.unlink(name, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
             raise SecretError("SECRET_CREATE_FAILED_OR_EXISTS") from None
+        except BaseException:
+            if fd is not None:
+                try:
+                    os.unlink(name, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+            raise
         finally:
             if fd is not None:
                 os.close(fd)

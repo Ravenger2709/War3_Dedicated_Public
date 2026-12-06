@@ -105,7 +105,15 @@ def private_read(path, limit=4096):
     try:
         before = os.fstat(fd)
         check_file(before, limit)
-        data = os.read(fd, limit + 1)
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            part = os.read(fd, remaining)
+            if not part:
+                break
+            chunks.append(part)
+            remaining -= len(part)
+        data = b"".join(chunks)
         after = os.fstat(fd)
         if (len(data) != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                 != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
@@ -237,9 +245,9 @@ def generate(instance, spec, work, value):
         finally:
             # A timed-out/interrupted Docker client can leave its container alive.
             # This unique name belongs only to this invocation, never the runtime.
-            subprocess.run([*production.DOCKER, "rm", "--force", work.name],
-                           env=production.environment(), check=False, timeout=10,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            production.fs_io.cleanup_ephemeral_containers(
+                production.DOCKER, [work.name], env=production.environment(), run=subprocess.run,
+            )
     finally:
         canonical.unlink(missing_ok=True)
 
@@ -273,12 +281,8 @@ def verify_generated(profile, username):
 
 def exchange(left, right):
     """Linux atomic directory exchange; unsupported filesystems fail closed."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    rename = libc.renameat2
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    if rename(-100, os.fsencode(left), -100, os.fsencode(right), 2):  # AT_FDCWD, RENAME_EXCHANGE
-        raise OSError(ctypes.get_errno(), "account profile exchange rejected")
+    production = _production_module()
+    production.fs_io.renameat2_paths(left, right, 2, error_message="account profile exchange rejected")
 
 
 def sync_directory(path):
@@ -395,6 +399,7 @@ def _profile_update(instance, spec):
 def cli(argv=None):
     """Interactive input storage only; AMP Start/Restart performs profile setup."""
     import argparse
+    import warnings
     production = _production_module()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instance-dir", required=True, type=Path)
@@ -407,8 +412,10 @@ def cli(argv=None):
             raise AccountError("Use a terminal for account input, or edit the private JSON in AMP File Manager.")
         with locked(instance / "control/account-setup.lock", create=True):
             username = input("Account username (blank keeps saved profile): ")
-            password = getpass.getpass("Account password (blank keeps saved profile): ")
-            confirmation = getpass.getpass("Confirm password: ")
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                password = getpass.getpass("Account password (blank keeps saved profile): ")
+                confirmation = getpass.getpass("Confirm password: ")
             if password != confirmation:
                 raise AccountError("Account password confirmation did not match.")
             value = validate({"version": 1, "username": username, "password": password})

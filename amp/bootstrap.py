@@ -43,6 +43,9 @@ bot_requirespoofchecks = 0
 bot_checkmultipleipusage = 0
 bot_localadminmessages = 0
 bot_allowdownloads = 1
+bot_maxdownloaders = 12
+bot_maxdownloadspeed = 8192
+tcp_nodelay = 1
 bot_pingduringdownloads = 1
 bot_lobbytimelimit = 10
 bot_latency = 100
@@ -390,9 +393,9 @@ def analyze_selected_map(image_id, path):
         # Killing the Docker client alone does not stop its daemon-side process.
         # The unpredictable name belongs only to this setup attempt; never touch
         # the production singleton or another operator's analyzer.
-        subprocess.run([*production.DOCKER, "rm", "--force", name], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       env=production.environment(), timeout=5, check=False)
+        production.fs_io.cleanup_ephemeral_containers(
+            production.DOCKER, [name], env=production.environment(), timeout=5, run=subprocess.run,
+        )
     try:
         value = json.loads(output, object_pairs_hook=no_duplicates,
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))

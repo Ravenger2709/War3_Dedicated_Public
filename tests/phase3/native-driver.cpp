@@ -339,7 +339,8 @@ int main(int argc,char **argv)
             else if(command.compare(0, 13, "catalogstage ")==0)
             {
                 std::istringstream input(command.substr(13)); string id; size_t index=9999; input >> id >> index;
-                std::cout << "TEST CATALOGSTAGE " << (heldCatalog ? heldCatalog->Stage(gGHost,id,index) : 0) << std::endl;
+                int staged = heldCatalog ? heldCatalog->Stage(gGHost,id,index) : 0;
+                std::cout << "TEST CATALOGSTAGE " << staged << std::endl;
             }
             else if(command.compare(0, 8, "closefd ")==0)
             {
